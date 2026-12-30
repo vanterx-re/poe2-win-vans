@@ -16,7 +16,19 @@ export class PriceClient {
     this.uniques = [];
     this.loadedAt = 0;
     this.tradeCache = new Map();
+    this.tradeCacheLimit = 100;
     this.blockedUntil = 0;
+  }
+
+  pruneTradeCache() {
+    const now = Date.now();
+    for (const [key, value] of this.tradeCache) {
+      if (!value || now - value.at >= 300_000) this.tradeCache.delete(key);
+    }
+    while (this.tradeCache.size > this.tradeCacheLimit) {
+      const oldest = this.tradeCache.keys().next().value;
+      this.tradeCache.delete(oldest);
+    }
   }
 
   setLeague(value) {
@@ -112,8 +124,9 @@ export class PriceClient {
 
   async trade(query) {
     const body = JSON.stringify({ query, sort: { price: 'asc' } });
+    this.pruneTradeCache();
     const cached = this.tradeCache.get(body);
-    if (cached && Date.now() - cached.at < 300_000) return cached.result;
+    if (cached) return cached.result;
     const league = encodeURIComponent(this.league);
     const found = await this.object(`https://www.pathofexile.com/api/trade2/search/poe2/${league}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
@@ -137,6 +150,7 @@ export class PriceClient {
       }
     }
     this.tradeCache.set(body, { at: Date.now(), result });
+    this.pruneTradeCache();
     return result;
   }
 

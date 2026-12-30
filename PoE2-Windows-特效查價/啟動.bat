@@ -1,19 +1,17 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
-if not exist "%POWERSHELL%" set "POWERSHELL=powershell.exe"
 if not exist "runtime\node.exe" (
   echo Missing runtime\node.exe. Copy the whole folder again.
   pause
   exit /b 1
 )
-if not exist "launcher.ps1" (
-  echo Missing launcher.ps1. Copy the whole folder again.
+if not exist "PoE2Launcher.exe" (
+  echo Missing PoE2Launcher.exe. Copy the whole folder again.
   pause
   exit /b 1
 )
-"%POWERSHELL%" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0launcher.ps1"
+start "" /wait "%~dp0PoE2Launcher.exe"
 if errorlevel 1 (
   echo.
   echo Launcher failed.
@@ -21,7 +19,7 @@ if errorlevel 1 (
     echo ----- launcher-error.log -----
     type "launcher-error.log"
   ) else (
-    echo No launcher-error.log was written. The PowerShell error above is the cause.
+    echo No launcher-error.log was written. See the message box or copy the whole folder again.
   )
   pause
   exit /b 1
