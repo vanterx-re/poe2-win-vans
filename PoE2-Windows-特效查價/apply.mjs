@@ -14,6 +14,7 @@ function help() {
 --optimize-effects      套用基本特效優化
 --custom-effects LIST   套用自訂特效，以逗號分隔：${Object.keys(customEffectOptions).join(',')}
 --restore               還原套用前的遊戲檔
+--restore --launch      還原成原版特效後開啟遊戲
 --launch                完成後開啟遊戲
 --game-dir PATH         指定遊戲資料夾
 --edition standalone|steam

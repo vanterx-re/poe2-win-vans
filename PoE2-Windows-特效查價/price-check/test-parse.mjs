@@ -41,6 +41,24 @@ check('rare modifiers', rare?.stats.length === 4);
 check('life id', rare?.stats[0]?.ids.includes('explicit.stat_3299347043') && rare?.stats[0]?.value === 85);
 check('similar search builds', Boolean(similarSearch(rare)));
 
+const englishRare = dictionary.parse(`Item Class: Rings
+Rarity: Rare
+Doom Loop
+Sapphire Ring
+--------
+Item Level: 80
+--------
+{ Prefix "Robust" (Tier: 2) — Life }
++85(80-99) to maximum Life
+{ Suffix "of the Drake" (Tier: 3) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance
++35% to Cold Resistance
+15% increased Rarity of Items found
+`);
+check('English rare modifiers', englishRare?.stats.length === 4);
+check('English life id', englishRare?.stats[0]?.ids.includes('explicit.stat_3299347043') && englishRare?.stats[0]?.value === 85);
+check('English similar search builds', Boolean(similarSearch(englishRare)));
+
 check('ordinary clipboard text', dictionary.parse('https://example.com/some/link') == null);
 check('chat text', dictionary.parse('你好，今天一起打王嗎') == null);
 check('Chinese search', dictionary.search('神聖').some(name => name.en === 'Divine Orb'));

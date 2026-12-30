@@ -375,9 +375,9 @@ function reduceModels(data, path, editObject, clientBlock) {
 function shader(data) {
   return edit(data, text => {
     const changes = [
-      [/float4\s+shimmer_amount\s*=\s*SAMPLE_TEX2D\(\s*shimmer_sampler\s*,[^;]+\)\s*;/, 'float4 shimmer_amount = float4(0.0f, 0.0f, 0.0f, 0.0f);'],
-      [/if\s*\(\s*dof_enable\s*\)/, 'if( 0 )'],
-      [/if\s*\(\s*length\(\s*blur_params\.xy\s*\)\s*>\s*1e-3f\s*\)/, 'if( 0 )'],
+      [/float4\s+shimmer_amount\s*=\s*SAMPLE_TEX2D\(\s*shimmer_sampler\s*,[^;]+\)\s*;/, 'float4 shimmer_amount = 0;'],
+      [/if\s*\(\s*dof_enable\s*\)/, 'if (dof_enable > 1)'],
+      [/if\s*\(\s*length\(\s*blur_params\.xy\s*\)\s*>\s*1e-3f\s*\)/, 'if (length(blur_params.xy) < 0)'],
     ];
     let result = text;
     for (const [pattern, replacement] of changes) {

@@ -1,5 +1,5 @@
-// GGPK and bundle reading used by the Windows effect tool.
-// The archive layout is the same as the Mac tool; only callers differ.
+// Read Path of Exile 2 archives for the Windows effect tool.
+// Steam uses Bundles2; the official client uses Content.ggpk.
 
 import { createHash } from 'node:crypto';
 import {

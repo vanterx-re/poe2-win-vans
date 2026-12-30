@@ -39,6 +39,9 @@ async function handle(message) {
   throw new Error(`未知的查價指令 ${message.op}`);
 }
 
+process.stdout.on('error', () => {});
+process.stdin.on('error', () => {});
+
 const input = createInterface({ input: process.stdin });
 input.on('line', async line => {
   if (!line.trim()) return;

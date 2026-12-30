@@ -1,4 +1,4 @@
-// Item parsing and price lookup. Behavior follows the Mac price checker the user already uses.
+// Parse copied item text and look up a Windows price. Game files are not opened.
 import { readFileSync } from 'node:fs';
 
 const normalizeName = text => text.replaceAll('（', '(').replaceAll('）', ')').replaceAll('’', "'")

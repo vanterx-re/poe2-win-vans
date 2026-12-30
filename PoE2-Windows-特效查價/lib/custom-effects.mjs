@@ -1,7 +1,7 @@
 import { effectCategory, emitterScore, parsePet, reducePet, serializePet } from './effects.mjs';
 import { additionalEffectOptions, additionalOptionsFor, transformAdditionalEffect } from './additional-effects.mjs';
 
-export const customEffectsVersion = 1;
+export const customEffectsVersion = 2;
 
 export const customEffectOptions = {
   delirium: '關閉譫妄迷霧',
@@ -133,23 +133,8 @@ function clientBlock(text, name) {
   return values.join('\n');
 }
 
-const deliriumObjects = new Map([
-  ['metadata/effects/environment/league_affliction/fogattachment.ao',
-    { client: ['AnimatedRender', 'FixedMesh', 'ParticleEffects'], top: ['AttachedAnimatedObject'] }],
-  ['metadata/effects/environment/league_affliction/fogattachment_debug.ao',
-    { client: ['AnimatedRender', 'FixedMesh', 'ParticleEffects'], top: ['AttachedAnimatedObject'] }],
-  ['metadata/effects/environment/league_affliction/ashes.ao',
-    { client: ['ParticleEffects', 'WindEvents'], top: [] }],
-  ['metadata/effects/weather_attachments/league_delirium/guidingfog.ao',
-    { client: ['AnimatedRender', 'FixedMesh', 'ParticleEffects'], top: [] }],
-  ['metadata/effects/spells/monsters_effects/league_delirium/fog_origin.ao',
-    { client: ['ParticleEffects'], top: [] }],
-]);
-const deliriumParticles = new Set([
-  'metadata/effects/spells/monsters_effects/league_delirium/fog_origin/fx/fog_start_01/line.pet',
-  'metadata/particles/enviro_effects/league_affliction/weather/ashes/box.pet',
-]);
-const deliriumDirection = 'metadata/effects/weather_attachments/league_delirium/wind_stream_01.ao';
+const deliriumVisualBlocks = ['ParticleEffects', 'FixedMesh', 'AnimatedRender', 'WindEvents'];
+const deliriumCue = /(?:^|\/)wind_stream(?:_|\/|\.|$)/;
 
 const indicator = /marker|indicator|telegraph|warning|danger|radius|outline|boundary|damagemarker/;
 const gameplayEnvironment = /(?:^|[\/_])(?:chests?|strongbox(?:es)?|portals?|waypoints?|shrines?|traps?|labyrinth|markers?|indicators?|telegraphs?|warnings?|danger|loot|itemfilter|items?|quest|quests|transition|transitions|area_transition|doors?|levers?|switches|switch|mechanics|mechanisms|barriers?|runes?|essence|essences|rewards?|worldmaps?|endgame_world_map|character_select|gallowscharacterselection|login_screen|microtransactions|ui)(?:[\/_.\d-]|$)|telegraph|warning|indicator|waypoint|portal|strongbox|itemfilter|chest|door|unlock|loreobject|entrance|water_splash|footstep|hourglass|boss|firewall|signal|exploding|precursor|memory_fragment|_mtx(?:[\/_.]|$)/;
@@ -158,15 +143,35 @@ const ambientName = /dust|(?<!t)rain|snow|blizzard|fire|flame|ember|(?:^|[/_\d-]
 const fireObject = /torch|brazier|campfire|candle|bonfire|fireplace|firepit|fire_pit/;
 
 function isDelirium(path) {
-  return deliriumObjects.has(path) || deliriumParticles.has(path) ||
-    path.startsWith('metadata/effects/weather_attachments/league_delirium/') ||
+  return path.startsWith('metadata/effects/weather_attachments/league_delirium/') ||
     path.startsWith('metadata/effects/environment/league_affliction/') ||
-    path.startsWith('metadata/particles/enviro_effects/league_affliction/');
+    path.startsWith('metadata/particles/enviro_effects/league_affliction/') ||
+    path.startsWith('metadata/effects/spells/monsters_effects/league_delirium/fog_origin');
+}
+
+function keepDeliriumCue(path) {
+  return deliriumCue.test(path) || indicator.test(path);
+}
+
+function deliriumBlocks(text) {
+  const client = [];
+  const top = [];
+  for (const block of objectBlocks(text)) {
+    if (block.name === 'AttachedAnimatedObject' && text.slice(block.open + 1, block.close).trim()) {
+      top.push(block.name);
+    } else if (block.name === 'client') {
+      for (const child of objectBlocks(text, block.open + 1, block.close)) {
+        if (deliriumVisualBlocks.includes(child.name) && text.slice(child.open + 1, child.close).trim()) {
+          client.push(child.name);
+        }
+      }
+    }
+  }
+  return { client, top };
 }
 
 function protectedEnvironment(path) {
-  return gameplayEnvironment.test(path) || path.includes('/microtransactions/') ||
-    path === deliriumDirection || path.startsWith('metadata/effects/weather_attachments/league_delirium/fx/wind_stream_01/');
+  return gameplayEnvironment.test(path) || path.includes('/microtransactions/') || keepDeliriumCue(path);
 }
 
 export function isPlayerSkill(path) {
@@ -228,7 +233,7 @@ export function customEffectCandidate(path, options) {
   if (additionalOptionsFor(path).some(option => selected.has(option))) return true;
   if (selected.has('league') && /^metadata\/effects\/weather_attachments\/.+\.ao$/.test(path) &&
       leagueEnvironment.test(path) && !isDelirium(path)) return true;
-  if (selected.has('delirium') && (deliriumObjects.has(path) || deliriumParticles.has(path))) return true;
+  if (selected.has('delirium') && isDelirium(path) && !keepDeliriumCue(path) && /\.(?:ao|pet)$/.test(path)) return true;
   if (selected.has('blood') && isBloodCandidate(path)) return true;
   if (selected.has('skills') && isPlayerSkill(path)) return true;
   if (selected.has('basic') && effectCategory(path)) return true;
@@ -521,6 +526,23 @@ export function collectCustomEffects(allPaths, options, visit) {
   const initial = [...available].filter(path => customEffectCandidate(path, selected));
   visit(initial, (path, data) => assets.set(path, data));
 
+  const deliriumParticles = new Set();
+  if (selected.has('delirium')) {
+    const extra = [];
+    for (const [path, data] of assets) {
+      if (!path.endsWith('.ao') || !isDelirium(path) || keepDeliriumCue(path)) continue;
+      try {
+        for (const ref of references(decodeText(data).text, 'pet')) {
+          if (available.has(ref) && !keepDeliriumCue(ref) && !extra.includes(ref)) extra.push(ref);
+        }
+      } catch {
+        // The transformation pass reports unsupported files.
+      }
+    }
+    for (const path of extra) deliriumParticles.add(path);
+    visit(extra.filter(path => !assets.has(path)), (path, data) => assets.set(path, data));
+  }
+
   const weatherObjects = new Set();
   const weatherParticles = new Set();
   if (selected.has('environment') || selected.has('darkness')) {
@@ -624,7 +646,7 @@ export function collectCustomEffects(allPaths, options, visit) {
     }
     visit([...leagueParticles].filter(path => !assets.has(path)), (path, data) => assets.set(path, data));
   }
-  return { assets, weatherObjects, weatherParticles, leagueParticles };
+  return { assets, weatherObjects, weatherParticles, leagueParticles, deliriumParticles };
 }
 
 export function transformCustomEffect(data, path, options, context = {}) {
@@ -650,12 +672,16 @@ export function transformCustomEffect(data, path, options, context = {}) {
   }
 
   apply('delirium', current => {
-    if (deliriumObjects.has(path)) {
-      const spec = deliriumObjects.get(path);
-      return editText(current, text => editObject(text, spec.client, spec.top));
+    if (keepDeliriumCue(path)) return current;
+    if (path.endsWith('.pet') && (isDelirium(path) || context.deliriumParticles?.has(path))) {
+      return disableParticles(current);
     }
-    if (deliriumParticles.has(path)) return disableParticles(current);
-    return current;
+    if (!isDelirium(path) || !path.endsWith('.ao')) return current;
+    return editText(current, text => {
+      const blocks = deliriumBlocks(text);
+      if (!blocks.client.length && !blocks.top.length) return text;
+      return editObject(text, blocks.client, blocks.top);
+    });
   });
 
   apply('basic', current => {
@@ -677,12 +703,12 @@ export function transformCustomEffect(data, path, options, context = {}) {
     if (path === postShader) {
       return editText(current, text => replaceRequired(text,
         /float3\s+bloom\s*=\s*SAMPLE_TEX2DLOD\(\s*bloom_sampler\s*,[^;]+\)\.rgb\s*;/,
-        'float3 bloom = float3(0.0f, 0.0f, 0.0f);'));
+        'float3 bloom = 0;'));
     }
     if (path === bloomShader) {
       return editText(current, text => replaceRequired(text,
         /return\s+res\s*\/\s*\(total_weight\s*\+\s*1e-7f\)\s*;/,
-        'return float4(0.0f, 0.0f, 0.0f, 0.0f);'));
+        'return res * 0;'));
     }
     if (path.endsWith('.env')) {
       return editText(current, text => editJsonProperties(text, (keys, value) => {
@@ -714,7 +740,7 @@ export function transformCustomEffect(data, path, options, context = {}) {
         if (end < 0) throw new Error('Unsupported rain shader');
         const block = text.slice(start, end);
         const changed = replaceRequired(block, /out_color\s*=\s*RaymarchRainColor\([^;]+\)\s*;/,
-          'out_color = float4(0.0f, 0.0f, 0.0f, 0.0f);');
+          'out_color = 0;');
         return text.slice(0, start) + changed + text.slice(end);
       });
     }
@@ -742,7 +768,7 @@ export function transformCustomEffect(data, path, options, context = {}) {
 
   apply('darkness', current => {
     if (path === postShader) {
-      return editText(current, text => replaceRequired(text, /if\s*\(\s*vignette_enable\s*\)/, 'if( 0 )'));
+      return editText(current, text => replaceRequired(text, /if\s*\(\s*vignette_enable\s*\)/, 'if (vignette_enable > 1)'));
     }
     if (path.endsWith('.env')) {
       // Preserve Delirium-specific environment settings unless that option is selected separately.
