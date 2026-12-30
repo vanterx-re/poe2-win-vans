@@ -4,10 +4,17 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 if (-not $root) { $root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $logPath = Join-Path $root 'launcher-error.log'
+$script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$script:Utf8Bom = New-Object System.Text.UTF8Encoding $true
+try {
+  [Console]::OutputEncoding = $script:Utf8NoBom
+  [Console]::InputEncoding = $script:Utf8NoBom
+} catch {}
+$OutputEncoding = $script:Utf8NoBom
 
 function Write-StartupLog([string]$text) {
-  $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $text"
-  try { Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 } catch {}
+  $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $text`r`n"
+  try { [System.IO.File]::AppendAllText($logPath, $line, $script:Utf8Bom) } catch {}
 }
 
 function Show-StartupError([string]$text) {
@@ -39,6 +46,45 @@ try {
   $node = Join-Path $root 'runtime\node.exe'
   $apply = Join-Path $root 'apply.mjs'
   $overlay = Join-Path $root 'price-check\overlay.ps1'
+
+  function ConvertTo-ProcessArgument([string]$value) {
+    if ($null -eq $value) { $value = '' }
+    if ($value.Length -gt 0 -and $value -notmatch '[\s"]') { return $value }
+    $escaped = [regex]::Replace($value, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return '"' + $escaped + '"'
+  }
+
+  function Invoke-NodeUtf8([string[]]$nodeArguments) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $node
+    $quoted = @($nodeArguments | ForEach-Object { ConvertTo-ProcessArgument $_ })
+    $psi.Arguments = ($quoted -join ' ')
+    $psi.WorkingDirectory = $root
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = $script:Utf8NoBom
+    $psi.StandardErrorEncoding = $script:Utf8NoBom
+    $process = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $process.WaitForExit()
+    $stdout = $stdoutTask.Result
+    $stderr = $stderrTask.Result
+    if ($null -eq $stdout) { $stdout = '' }
+    if ($null -eq $stderr) { $stderr = '' }
+    $text = $stdout + $stderr
+    $lines = @()
+    if ($text.Length -gt 0) {
+      $lines = @($text -split '\r?\n')
+      if ($lines.Count -gt 0 -and $lines[-1] -eq '') {
+        if ($lines.Count -eq 1) { $lines = @() } else { $lines = $lines[0..($lines.Count - 2)] }
+      }
+    }
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Text = $text; Lines = $lines }
+  }
   $settingsPath = Join-Path $env:LOCALAPPDATA 'PoE2WinEffects\launcher.json'
   New-Item -ItemType Directory -Force -Path (Split-Path $settingsPath) | Out-Null
 
@@ -111,8 +157,8 @@ try {
     try {
       $applyArgs = @(Current-Args) + $extra
       Write-Log ('> ' + ($applyArgs -join ' '))
-      $output = & $node $apply @applyArgs 2>&1 | Out-String
-      Write-Log $output.TrimEnd()
+      $result = Invoke-NodeUtf8 (@($apply) + $applyArgs)
+      Write-Log $result.Text.TrimEnd()
     } catch {
       Write-Log $_.Exception.Message
     } finally {
@@ -137,7 +183,8 @@ try {
       Refresh-Status
       return
     }
-    $lines = & $node $apply --detect 2>&1
+    $detect = Invoke-NodeUtf8 @($apply, '--detect')
+    $lines = $detect.Lines
     $found = @()
     foreach ($line in $lines) {
       if ("$line" -match '^(standalone|steam)\t(.+)$') {

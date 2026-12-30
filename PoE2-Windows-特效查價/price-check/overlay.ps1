@@ -56,13 +56,25 @@ $psi.RedirectStandardInput = $true
 $psi.RedirectStandardOutput = $true
 $psi.RedirectStandardError = $true
 $psi.CreateNoWindow = $true
-$psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+try {
+  [Console]::OutputEncoding = $utf8NoBom
+  [Console]::InputEncoding = $utf8NoBom
+} catch {}
+$OutputEncoding = $utf8NoBom
+$psi.StandardOutputEncoding = $utf8NoBom
+$psi.StandardErrorEncoding = $utf8NoBom
 $proc = [System.Diagnostics.Process]::Start($psi)
 $script:lines = New-Object System.Collections.Concurrent.ConcurrentQueue[string]
+$script:errorLines = New-Object System.Collections.Concurrent.ConcurrentQueue[string]
 $proc.add_OutputDataReceived({
   if ($EventArgs.Data) { $script:lines.Enqueue($EventArgs.Data) }
 })
+$proc.add_ErrorDataReceived({
+  if ($EventArgs.Data) { $script:errorLines.Enqueue($EventArgs.Data) }
+})
 $proc.BeginOutputReadLine()
+$proc.BeginErrorReadLine()
 
 function Send-Request($body) {
   $id = $script:nextId++
@@ -411,7 +423,12 @@ $form.Add_FormClosed({
 [System.Windows.Forms.Application]::Run()
 } catch {
   $log = Join-Path (Split-Path -Parent $PSScriptRoot) 'overlay-error.log'
-  try { Set-Content -LiteralPath $log -Value $_.Exception.Message -Encoding UTF8 } catch {}
+  $detail = $_.Exception.Message
+  if ($_.ScriptStackTrace) { $detail = "$detail`r`n$($_.ScriptStackTrace)" }
+  try {
+    $utf8Bom = New-Object System.Text.UTF8Encoding $true
+    [System.IO.File]::WriteAllText($log, ($detail + "`r`n"), $utf8Bom)
+  } catch {}
   try {
     Add-Type -AssemblyName System.Windows.Forms
     [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'PoE2 查價啟動失敗') | Out-Null
