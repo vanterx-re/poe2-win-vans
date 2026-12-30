@@ -19,6 +19,51 @@ static class PoeDraw {
   }
 }
 
+class PoeRoundCard : Panel {
+  public int Radius = 14;
+  public Color FillColor = Color.White;
+  public Color BorderColor = Color.FromArgb(40, 20, 53, 47);
+  public Color GradientTop = Color.FromArgb(0xf4, 0xf7, 0xf3);
+  public Color GradientBottom = Color.FromArgb(0xe8, 0xf0, 0xea);
+
+  public PoeRoundCard() {
+    SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+  }
+
+  protected override void OnPaintBackground(PaintEventArgs e) {
+    PaintCard(e.Graphics);
+  }
+
+  protected override void OnPaint(PaintEventArgs e) {
+    PaintCard(e.Graphics);
+  }
+
+  void PaintCard(Graphics g) {
+    g.SmoothingMode = SmoothingMode.AntiAlias;
+    Form form = FindForm();
+    if (form != null && form.ClientRectangle.Width > 0 && form.ClientRectangle.Height > 0) {
+      GraphicsState state = g.Save();
+      Point origin = form.PointToClient(PointToScreen(Point.Empty));
+      g.TranslateTransform(-origin.X, -origin.Y);
+      using (LinearGradientBrush brush = new LinearGradientBrush(form.ClientRectangle, GradientTop, GradientBottom, 90f)) {
+        g.FillRectangle(brush, form.ClientRectangle);
+      }
+      g.Restore(state);
+    } else {
+      Color back = Parent != null ? Parent.BackColor : BackColor;
+      using (SolidBrush brush = new SolidBrush(back)) g.FillRectangle(brush, ClientRectangle);
+    }
+    if (Width < 2 || Height < 2) return;
+    Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+    using (GraphicsPath path = PoeDraw.RoundRect(rect, Radius))
+    using (SolidBrush fill = new SolidBrush(FillColor))
+    using (Pen pen = new Pen(BorderColor)) {
+      g.FillPath(fill, path);
+      g.DrawPath(pen, path);
+    }
+  }
+}
+
 class PoeRoundButton : Button {
   public int Radius = 18;
   public Color BorderColor = Color.Transparent;

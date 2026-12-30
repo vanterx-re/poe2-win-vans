@@ -342,21 +342,12 @@ sealed class LauncherForm : Form {
     logTitle.Font = fonts.Button(9);
     Controls.Add(logTitle);
 
-    Panel logCard = new Panel();
+    PoeRoundCard logCard = new PoeRoundCard();
     logCard.Left = 28; logCard.Top = 484; logCard.Width = 504; logCard.Height = 212;
+    logCard.FillColor = Color.FromArgb(0xf3, 0xf6, 0xf3);
     logCard.BackColor = Color.FromArgb(0xf3, 0xf6, 0xf3);
-    logCard.Paint += delegate(object sender, PaintEventArgs e) {
-      try {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        Rectangle rect = new Rectangle(0, 0, logCard.Width - 1, logCard.Height - 1);
-        using (GraphicsPath path = PoeDraw.RoundRect(rect, 14))
-        using (Pen pen = new Pen(Color.FromArgb(40, 20, 53, 47))) {
-          e.Graphics.DrawPath(pen, path);
-        }
-      } catch (Exception ex) {
-        WriteStartupLog("paint log: " + ex.Message);
-      }
-    };
+    logCard.GradientTop = page;
+    logCard.GradientBottom = mist;
     Controls.Add(logCard);
 
     log = new TextBox();
@@ -370,21 +361,12 @@ sealed class LauncherForm : Form {
     log.Font = fonts.Ui(9);
     logCard.Controls.Add(log);
 
-    Panel priceCard = new Panel();
+    PoeRoundCard priceCard = new PoeRoundCard();
     priceCard.Left = 28; priceCard.Top = 340; priceCard.Width = 504; priceCard.Height = 108;
-    priceCard.BackColor = Color.FromArgb(236, 255, 255, 255);
-    priceCard.Paint += delegate(object sender, PaintEventArgs e) {
-      try {
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        Rectangle rect = new Rectangle(0, 0, priceCard.Width - 1, priceCard.Height - 1);
-        using (GraphicsPath path = PoeDraw.RoundRect(rect, 14))
-        using (Pen pen = new Pen(Color.FromArgb(40, 20, 53, 47))) {
-          e.Graphics.DrawPath(pen, path);
-        }
-      } catch (Exception ex) {
-        WriteStartupLog("paint price: " + ex.Message);
-      }
-    };
+    priceCard.FillColor = Color.FromArgb(236, 255, 255, 255);
+    priceCard.BackColor = Color.White;
+    priceCard.GradientTop = page;
+    priceCard.GradientBottom = mist;
     Controls.Add(priceCard);
 
     price = new PoeCheck();
