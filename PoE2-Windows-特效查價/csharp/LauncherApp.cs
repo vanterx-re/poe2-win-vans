@@ -245,6 +245,7 @@ sealed class LauncherForm : Form {
 
   void BuildUi() {
     Text = "PoE2 Windows 特效與查價";
+    AutoScaleMode = AutoScaleMode.None;
     ClientSize = new Size(560, 720);
     MinimumSize = new Size(576, 760);
     StartPosition = FormStartPosition.CenterScreen;
@@ -295,7 +296,8 @@ sealed class LauncherForm : Form {
     title.ForeColor = ink;
     title.BackColor = Color.Transparent;
     title.TextAlign = ContentAlignment.MiddleCenter;
-    title.Left = 28; title.Top = 70; title.Width = 504; title.Height = 42;
+    title.Left = 28; title.Top = 64; title.Width = 504; title.Height = 58;
+    title.AutoSize = false;
     Controls.Add(title);
 
     Label subtitle = new Label();
@@ -304,11 +306,12 @@ sealed class LauncherForm : Form {
     subtitle.ForeColor = brassDeep;
     subtitle.BackColor = Color.Transparent;
     subtitle.TextAlign = ContentAlignment.MiddleCenter;
-    subtitle.Left = 28; subtitle.Top = 112; subtitle.Width = 504; subtitle.Height = 22;
+    subtitle.Left = 28; subtitle.Top = 122; subtitle.Width = 504; subtitle.Height = 26;
+    subtitle.AutoSize = false;
     Controls.Add(subtitle);
 
     status = new Label();
-    status.Left = 28; status.Top = 144; status.Width = 220; status.Height = 26;
+    status.Left = 28; status.Top = 154; status.Width = 220; status.Height = 26;
     status.ForeColor = ink;
     status.BackColor = Color.Transparent;
     status.Font = fonts.Button(11);
@@ -317,7 +320,7 @@ sealed class LauncherForm : Form {
 
     pathTip = new ToolTip();
 
-    pick = StyleGhostButton("切換 ▾", 400, 142, 78, 28, 14, 10);
+    pick = StyleGhostButton("切換 ▾", 400, 152, 78, 28, 14, 10);
     Controls.Add(pick);
 
     AddAction("還原原版（更新遊戲用）", 192, "restore", delegate { RunApply(new string[] { "--restore", "--launch" }); });
@@ -575,11 +578,11 @@ sealed class LauncherForm : Form {
     int total = textWidth + 8 + buttonWidth;
     int left = Math.Max(28, (ClientSize.Width - total) / 2);
     status.Left = left;
-    status.Top = 144;
+    status.Top = 154;
     status.Width = textWidth;
     status.Height = 26;
     pick.Left = left + textWidth + 8;
-    pick.Top = 142;
+    pick.Top = 152;
     pick.Width = buttonWidth;
     pick.Height = 28;
   }
@@ -665,6 +668,7 @@ sealed class LauncherForm : Form {
     }
     Form dialog = new Form();
     dialog.Text = "選擇遊戲版本";
+    dialog.AutoScaleMode = AutoScaleMode.None;
     dialog.ClientSize = new Size(420, 120 + installs.Count * 44);
     dialog.StartPosition = FormStartPosition.CenterParent;
     dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -849,6 +853,7 @@ sealed class LauncherForm : Form {
   void ShowCustomDialog() {
     Form dialog = new Form();
     dialog.Text = "自訂特效優化";
+    dialog.AutoScaleMode = AutoScaleMode.None;
     dialog.ClientSize = new Size(760, 792);
     dialog.StartPosition = FormStartPosition.CenterParent;
     dialog.Font = fonts.Ui(10);
@@ -864,7 +869,8 @@ sealed class LauncherForm : Form {
     dialogTitle.Font = fonts.Title(18);
     dialogTitle.ForeColor = ink;
     dialogTitle.BackColor = Color.Transparent;
-    dialogTitle.Left = 24; dialogTitle.Top = 16; dialogTitle.Width = 400; dialogTitle.Height = 32;
+    dialogTitle.Left = 24; dialogTitle.Top = 16; dialogTitle.Width = 400; dialogTitle.Height = 36;
+    dialogTitle.AutoSize = false;
     dialog.Controls.Add(dialogTitle);
 
     string[] allIds = CustomOptionIds();
@@ -925,13 +931,15 @@ sealed class LauncherForm : Form {
       optionTitle.Font = fonts.Button(9);
       optionTitle.ForeColor = ink;
       optionTitle.BackColor = Color.Transparent;
-      optionTitle.Left = left + 26; optionTitle.Top = top; optionTitle.Width = 330; optionTitle.Height = 20;
+      optionTitle.Left = left + 26; optionTitle.Top = top; optionTitle.Width = 330; optionTitle.Height = 22;
+      optionTitle.AutoSize = false;
       Label detail = new Label();
       detail.Text = optionDetails[index];
       detail.Font = fonts.Ui(8);
       detail.ForeColor = inkSoft;
       detail.BackColor = Color.Transparent;
-      detail.Left = left + 26; detail.Top = top + 20; detail.Width = 330; detail.Height = 40;
+      detail.Left = left + 26; detail.Top = top + 22; detail.Width = 330; detail.Height = 40;
+      detail.AutoSize = false;
       PoeCheck boxRef = box;
       optionTitle.Click += delegate { boxRef.Checked = !boxRef.Checked; };
       detail.Click += delegate { boxRef.Checked = !boxRef.Checked; };
@@ -1484,6 +1492,7 @@ sealed class LauncherForm : Form {
     try {
       Form dialog = new Form();
       dialog.Text = "發現新版本 " + update.Version.Text;
+      dialog.AutoScaleMode = AutoScaleMode.None;
       dialog.ClientSize = new Size(420, 230);
       dialog.StartPosition = FormStartPosition.CenterParent;
       dialog.FormBorderStyle = FormBorderStyle.FixedDialog;

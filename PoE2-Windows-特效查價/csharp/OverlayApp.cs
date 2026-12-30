@@ -119,6 +119,7 @@ sealed class OverlayForm : Form {
 
   void BuildUi() {
     Text = "PoE2 查價";
+    AutoScaleMode = AutoScaleMode.None;
     FormBorderStyle = FormBorderStyle.None;
     TopMost = true;
     ShowInTaskbar = false;
