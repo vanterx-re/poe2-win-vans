@@ -396,7 +396,7 @@ sealed class UiFonts : IDisposable {
   }
 
   public Font Ui(float size, FontStyle style) {
-    string[] names = new string[] { "Noto Sans TC", "Noto Sans TC Medium" };
+    string[] names = new string[] { "Noto Serif TC", "Noto Serif TC Medium" };
     for (int i = 0; i < names.Length; i++) {
       try {
         Font font = new Font(names[i], size, style);
@@ -404,7 +404,7 @@ sealed class UiFonts : IDisposable {
         font.Dispose();
       } catch {}
     }
-    throw new InvalidOperationException("找不到 Noto Sans TC，無法套用統一字型。");
+    throw new InvalidOperationException("找不到 Noto Serif TC，無法套用統一字型。");
   }
 
   public Font Latin(float size, bool medium) {
@@ -436,8 +436,8 @@ sealed class UiFonts : IDisposable {
 
   public Font Button(float size) {
     try {
-      Font font = new Font("Noto Sans TC Medium", size, FontStyle.Regular);
-      if (font.Name == "Noto Sans TC Medium") return font;
+      Font font = new Font("Noto Serif TC Medium", size, FontStyle.Regular);
+      if (font.Name == "Noto Serif TC Medium") return font;
       font.Dispose();
     } catch {}
     return Ui(size, FontStyle.Bold);

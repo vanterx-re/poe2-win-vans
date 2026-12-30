@@ -836,7 +836,7 @@ sealed class LauncherForm : Form {
     Form dialog = new Form();
     dialog.Text = "自訂特效優化";
     dialog.AutoScaleMode = AutoScaleMode.None;
-    dialog.ClientSize = new Size(760, 792);
+    dialog.ClientSize = new Size(760, 864);
     dialog.StartPosition = FormStartPosition.CenterParent;
     dialog.Font = fonts.Ui(10);
     dialog.BackColor = page;
@@ -878,7 +878,7 @@ sealed class LauncherForm : Form {
       button.BorderColor = Color.FromArgb(50, ink);
       button.HoverColor = Color.FromArgb(255, 232, 240, 234);
       button.PressedColor = Color.FromArgb(255, 198, 216, 208);
-      button.Font = fonts.Button(9);
+      button.Font = fonts.Button(10);
       string[] ids = presetIds[i];
       button.Click += delegate { SetCustomChecks(ids); };
       dialog.Controls.Add(button);
@@ -900,27 +900,27 @@ sealed class LauncherForm : Form {
       int column = index < 8 ? 0 : 1;
       int row = index < 8 ? index : index - 8;
       int left = 24 + (column * 368);
-      int top = 106 + (row * 62);
+      int top = 106 + (row * 72);
       PoeCheck box = new PoeCheck();
       box.Tag = optionIds[index];
-      box.Left = left; box.Top = top + 4; box.Width = 22; box.Height = 22;
+      box.Left = left; box.Top = top + 6; box.Width = 22; box.Height = 22;
       box.BackColor = page;
       box.OnFill = ink;
       box.TickColor = cream;
       box.Checked = Contains(saved, optionIds[index]);
       Label optionTitle = new Label();
       optionTitle.Text = optionLabels[index];
-      optionTitle.Font = fonts.Button(9);
+      optionTitle.Font = fonts.Button(11);
       optionTitle.ForeColor = ink;
       optionTitle.BackColor = Color.Transparent;
-      optionTitle.Left = left + 26; optionTitle.Top = top; optionTitle.Width = 330; optionTitle.Height = 22;
+      optionTitle.Left = left + 26; optionTitle.Top = top; optionTitle.Width = 330; optionTitle.Height = 26;
       optionTitle.AutoSize = false;
       Label detail = new Label();
       detail.Text = optionDetails[index];
-      detail.Font = fonts.Ui(8);
+      detail.Font = fonts.Ui(10);
       detail.ForeColor = inkSoft;
       detail.BackColor = Color.Transparent;
-      detail.Left = left + 26; detail.Top = top + 22; detail.Width = 330; detail.Height = 40;
+      detail.Left = left + 26; detail.Top = top + 26; detail.Width = 330; detail.Height = 44;
       detail.AutoSize = false;
       PoeCheck boxRef = box;
       optionTitle.Click += delegate { boxRef.Checked = !boxRef.Checked; };
@@ -934,10 +934,10 @@ sealed class LauncherForm : Form {
 
     Label skillLabel = new Label();
     skillLabel.Text = "技能粒子";
-    skillLabel.Font = fonts.Button(9);
+    skillLabel.Font = fonts.Button(11);
     skillLabel.ForeColor = ink;
     skillLabel.BackColor = Color.Transparent;
-    skillLabel.Left = 24; skillLabel.Top = 614; skillLabel.Width = 80; skillLabel.Height = 22;
+    skillLabel.Left = 24; skillLabel.Top = 690; skillLabel.Width = 96; skillLabel.Height = 26;
     dialog.Controls.Add(skillLabel);
 
     skillNone = MakeSkillButton("保留原樣", 110);
@@ -953,30 +953,30 @@ sealed class LauncherForm : Form {
 
     Label skillNote = new Label();
     skillNote.Text = "精簡技能粒子時，會保留主要技能形狀、範圍提示，以及怪物共用的技能特效。";
-    skillNote.Font = fonts.Ui(8);
+    skillNote.Font = fonts.Ui(10);
     skillNote.ForeColor = inkSoft;
     skillNote.BackColor = Color.Transparent;
-    skillNote.Left = 24; skillNote.Top = 650; skillNote.Width = 700; skillNote.Height = 20;
+    skillNote.Left = 24; skillNote.Top = 726; skillNote.Width = 700; skillNote.Height = 22;
     dialog.Controls.Add(skillNote);
 
     Label applyNote = new Label();
     applyNote.Text = "套用時會從原始遊戲檔重新建立所選設定。要恢復全部原始畫面，可使用「還原原版（更新遊戲用）」。";
-    applyNote.Font = fonts.Ui(8);
+    applyNote.Font = fonts.Ui(10);
     applyNote.ForeColor = inkSoft;
     applyNote.BackColor = Color.Transparent;
-    applyNote.Left = 24; applyNote.Top = 674; applyNote.Width = 700; applyNote.Height = 20;
+    applyNote.Left = 24; applyNote.Top = 750; applyNote.Width = 700; applyNote.Height = 22;
     dialog.Controls.Add(applyNote);
 
     customHint = new Label();
     customHint.Text = "請至少選擇一項優化。";
-    customHint.Font = fonts.Ui(8);
+    customHint.Font = fonts.Ui(9);
     customHint.ForeColor = inkSoft;
     customHint.BackColor = Color.Transparent;
-    customHint.Left = 24; customHint.Top = 748; customHint.Width = 180; customHint.Height = 22;
+    customHint.Left = 24; customHint.Top = 820; customHint.Width = 180; customHint.Height = 22;
     dialog.Controls.Add(customHint);
 
     PoeRoundButton cancel = new PoeRoundButton();
-    cancel.Text = "取消"; cancel.Left = 360; cancel.Top = 740; cancel.Width = 88; cancel.Height = 36;
+    cancel.Text = "取消"; cancel.Left = 360; cancel.Top = 812; cancel.Width = 88; cancel.Height = 36;
     cancel.Radius = 16;
     cancel.BackColor = Color.FromArgb(236, 255, 255, 255);
     cancel.ForeColor = ink;
@@ -988,7 +988,7 @@ sealed class LauncherForm : Form {
     dialog.Controls.Add(cancel);
 
     customSave = new PoeRoundButton();
-    customSave.Text = "儲存設定"; customSave.Left = 456; customSave.Top = 740; customSave.Width = 120; customSave.Height = 36;
+    customSave.Text = "儲存設定"; customSave.Left = 456; customSave.Top = 812; customSave.Width = 120; customSave.Height = 36;
     customSave.Radius = 16;
     customSave.BackColor = Color.FromArgb(236, 255, 255, 255);
     customSave.ForeColor = ink;
@@ -1002,7 +1002,7 @@ sealed class LauncherForm : Form {
     dialog.Controls.Add(customSave);
 
     customApply = new PoeRoundButton();
-    customApply.Text = "套用並啟動遊戲"; customApply.Left = 584; customApply.Top = 740; customApply.Width = 152; customApply.Height = 36;
+    customApply.Text = "套用並啟動遊戲"; customApply.Left = 584; customApply.Top = 812; customApply.Width = 152; customApply.Height = 36;
     customApply.Radius = 16;
     customApply.BackColor = brass;
     customApply.ForeColor = cream;
@@ -1028,9 +1028,9 @@ sealed class LauncherForm : Form {
   PoeRoundButton MakeSkillButton(string text, int left) {
     PoeRoundButton button = new PoeRoundButton();
     button.Text = text;
-    button.Left = left; button.Top = 610; button.Width = 112; button.Height = 32;
+    button.Left = left; button.Top = 686; button.Width = 112; button.Height = 32;
     button.Radius = 14;
-    button.Font = fonts.Button(9);
+    button.Font = fonts.Button(10);
     button.BorderColor = Color.FromArgb(50, ink);
     return button;
   }
