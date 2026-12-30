@@ -1,0 +1,6 @@
+.DS_Store
+dist/
+*.ggpk
+*.ggpk.*
+*.zip
+node_modules/
