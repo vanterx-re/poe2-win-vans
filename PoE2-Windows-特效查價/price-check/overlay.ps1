@@ -1,6 +1,9 @@
-# In-game price overlay for Windows. Does not touch Steam library files.
+﻿# In-game price overlay for Windows. Does not touch Steam library files.
+# Saved as UTF-8 with BOM so Windows PowerShell 5.1 can read the Chinese text.
 param([switch]$FromLauncher)
 
+$ErrorActionPreference = 'Stop'
+try {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
@@ -15,6 +18,7 @@ public static class PoeKeys {
 "@
 
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $root) { $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }
 $node = Join-Path $root 'runtime\node.exe'
 $service = Join-Path $PSScriptRoot 'service.mjs'
 $settingsPath = Join-Path $env:LOCALAPPDATA 'PoE2WinEffects\price-check.json'
@@ -116,7 +120,10 @@ $form.Width = 380
 $form.Height = 220
 $form.BackColor = [System.Drawing.Color]::FromArgb(28, 32, 30)
 $form.ForeColor = [System.Drawing.Color]::FromArgb(236, 232, 220)
-$form.Font = New-Object System.Drawing.Font('Microsoft JhengHei UI', 9)
+$form.Font = [System.Drawing.SystemFonts]::MessageBoxFont
+foreach ($fontName in @('Microsoft JhengHei UI', 'Microsoft JhengHei', 'Segoe UI')) {
+  try { $form.Font = New-Object System.Drawing.Font($fontName, 9); break } catch {}
+}
 
 $search = New-Object System.Windows.Forms.TextBox
 $search.Left = 10; $search.Top = 8; $search.Width = 300
@@ -402,3 +409,12 @@ $form.Add_FormClosed({
 })
 
 [System.Windows.Forms.Application]::Run()
+} catch {
+  $log = Join-Path (Split-Path -Parent $PSScriptRoot) 'overlay-error.log'
+  try { Set-Content -LiteralPath $log -Value $_.Exception.Message -Encoding UTF8 } catch {}
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'PoE2 查價啟動失敗') | Out-Null
+  } catch {}
+  exit 1
+}
