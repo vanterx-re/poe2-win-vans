@@ -1123,7 +1123,7 @@ try {
     if ($price.Checked) { Start-Overlay } else { Stop-Overlay }
   })
 
-  $script:updateRepo = 'vanterx-re/poe2-win-zh-hant'
+  $script:updateRepo = 'vanterx-re/poe2-win-vans'
   $script:updateAsset = 'PoE2-Windows-Effects.zip'
   $script:updateFolder = 'PoE2-Windows-特效查價'
   $script:updatePhase = 'idle'

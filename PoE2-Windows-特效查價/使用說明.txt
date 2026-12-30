@@ -5,7 +5,7 @@
 【重要】請先關閉 Path of Exile 2，再套用或還原。
 
 下載與開啟：
-1. 從公開的 GitHub 發行頁下載 PoE2-Windows-Effects.zip。這個壓縮檔含有 runtime\node.exe，解壓後即可使用。
+1. 從 https://github.com/vanterx-re/poe2-win-vans/releases 下載 PoE2-Windows-Effects.zip。這個壓縮檔含有 runtime\node.exe，解壓後即可使用。
 2. 把壓縮檔完整解壓縮，保留整個「PoE2-Windows-特效查價」資料夾。不要只複製啟動檔。
 3. 雙擊「啟動.bat」。成功時應出現「PoE2 Windows 特效與查價」視窗。
 4. 若沒有出現視窗，命令列會停住並顯示錯誤。請看畫面上的文字，以及同一個資料夾裡的 launcher-error.log。
