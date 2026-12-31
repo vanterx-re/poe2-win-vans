@@ -115,6 +115,7 @@ class PoeRoundButton : Button {
     }
     e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
     Rectangle textRect = ClientRectangle;
+    textRect.Inflate(-8, 0);
     if (pressed) textRect.Offset(0, 1);
     using (SolidBrush textBrush = new SolidBrush(ForeColor))
     using (StringFormat format = new StringFormat()) {
