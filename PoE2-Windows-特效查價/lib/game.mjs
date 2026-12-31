@@ -254,6 +254,16 @@ function peVersion(exe) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value) ? value : undefined;
 }
 
+function clientLogBuild(directory) {
+  for (const name of ['LatestClient.txt', 'Client.txt']) {
+    const text = readText(join(directory, 'logs', name));
+    if (!text) continue;
+    const revision = text.match(/\[ENGINE\] Build Revision:\s*(\d{1,16})/);
+    if (revision) return revision[1];
+  }
+  return undefined;
+}
+
 export function readBuild(directory, edition) {
   const names = edition === 'steam' ? steamExes : standaloneExes;
   for (const name of names) {
@@ -264,6 +274,10 @@ export function readBuild(directory, edition) {
   }
   const manifest = edition === 'steam' ? steamManifest(directory) : undefined;
   if (manifest?.buildId && /^[A-Za-z0-9._-]{1,64}$/.test(manifest.buildId)) return manifest.buildId;
+  if (edition !== 'steam') {
+    const revision = clientLogBuild(directory);
+    if (revision && /^[A-Za-z0-9._-]{1,64}$/.test(revision)) return revision;
+  }
   throw new Error('無法識別 PoE 2 客戶端版本');
 }
 

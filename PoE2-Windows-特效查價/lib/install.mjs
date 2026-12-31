@@ -1,11 +1,14 @@
 // Apply and restore visual-effect changes on the Windows official client and Steam client.
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
-  rmdirSync, unlinkSync, writeFileSync,
+  closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readSync, renameSync, rmdirSync, statfsSync, unlinkSync,
+  writeFileSync, writeSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fingerprintArchive, loadIndex, withArchive, writeStagedRecords } from './archive.mjs';
+import {
+  fingerprintArchive, loadIndex, restoreArchiveUndo, withArchive, writeStagedRecords,
+} from './archive.mjs';
 import { steamPatchFolder } from './loose.mjs';
 import { planEffects, reportEffects, verifyEffectContents } from './plan.mjs';
 import { effectsVersion } from './effects.mjs';
@@ -15,10 +18,23 @@ import {
 } from './game.mjs';
 
 const backupFolder = '.poe2-win-effects';
-const sha256 = data => createHash('sha256').update(data).digest('hex');
+const hashChunkSize = 4 * 1024 * 1024;
+const standaloneSpaceMargin = 512n * 1024n * 1024n;
 
 function sha256File(path) {
-  return sha256(readFileSync(path));
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(hashChunkSize);
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    while (true) {
+      const read = readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 function info(path) {
@@ -85,6 +101,60 @@ function writeJson(path, value) {
   writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
 }
 
+function writeFileDurable(path, contents) {
+  const temp = `${path}.poe2-tmp-${randomBytes(4).toString('hex')}`;
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, 0o666);
+  try {
+    const data = Buffer.isBuffer(contents) ? contents : Buffer.from(contents, 'utf8');
+    let written = 0;
+    while (written < data.length) {
+      written += writeSync(fd, data, written, data.length - written);
+    }
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (existsSync(path)) replaceFile(temp, path);
+  else renameSync(temp, path);
+}
+
+function writeJsonDurable(path, value) {
+  writeFileDurable(path, JSON.stringify(value, null, 2) + '\n');
+}
+
+function availableBytes(directory) {
+  try {
+    const stat = statfsSync(directory, { bigint: true });
+    return stat.bavail * stat.bsize;
+  } catch {
+    return undefined;
+  }
+}
+
+function formatGiB(bytes) {
+  return `${(Number(bytes) / (1024 ** 3)).toFixed(2)} GB`;
+}
+
+function archiveStamp(fp) {
+  return {
+    size: Number(fp.revision.size),
+    digest: fp.digest,
+    storedDigest: fp.storedDigest,
+    rootDigest: fp.rootDigest,
+    indexOffset: fp.indexOffset,
+  };
+}
+
+function sameContent(a, b) {
+  return Boolean(a && b && a.digest === b.digest && a.rootDigest === b.rootDigest);
+}
+
+function sameStamp(a, b) {
+  if (!sameContent(a, b) || a.size !== b.size) return false;
+  if (a.indexOffset !== undefined && b.indexOffset !== undefined && a.indexOffset !== b.indexOffset) return false;
+  return true;
+}
+
 function guardWrite(directory, edition, build) {
   assertGameClosed();
   if (edition === 'steam') {
@@ -98,45 +168,125 @@ export function applyStandalone(directory, { mode, launch, optimizeEffects, cust
   const active = join(directory, 'Content.ggpk');
   if (!existsSync(active)) throw new Error(`找不到官網版 Content.ggpk：${directory}`);
   const build = readBuild(directory, 'standalone');
-  const statePath = join(directory, backupFolder, 'state.json');
-  const backupPath = join(directory, backupFolder, `Content.ggpk.${build}`);
+  const backupDir = join(directory, backupFolder);
+  const statePath = join(backupDir, 'state.json');
+  const legacyBackupPath = join(backupDir, `Content.ggpk.${build}`);
 
   if (mode === 'check') {
     console.log(`正在檢查官網版 PoE 2 ${build}。`);
     const current = info(statePath) ? readJson(statePath) : undefined;
-    if (current?.patched && sha256File(active) === current.patched) {
+    let liveStamp;
+    try {
+      liveStamp = archiveStamp(fingerprintArchive(active, { verifyPayload: false }));
+    } catch (error) {
+      if (current?.format === 'win-standalone-2' && current.status === 'applying') {
+        console.warn('[注意] 上一次套用未完成，請先執行 --restore 還原。');
+      }
+      throw error;
+    }
+    let patched = false;
+    if (current?.format === 'win-standalone-2' && current.build === build &&
+        current.status === 'applied' && sameStamp(liveStamp, current.patched)) {
+      patched = true;
+      console.log(`目前已套用：${labelOf(current.settings)}`);
+    } else if (current?.format === 'win-standalone-2' && current.build === build &&
+        (current.status === 'applied' || current.status === 'applying') &&
+        sameContent(liveStamp, current.original)) {
+      console.log('目前是原版遊戲檔（官方啟動器已還原原版內容）。');
+    } else if (current?.format === 'win-standalone-2' && current.build === build && current.status === 'applying') {
+      console.log('上一次套用未完成，建議先執行還原。');
+    } else if (current?.format === 'win-standalone-2' && current.build === build && current.status === 'applied') {
+      console.log('目前 GGPK 與套用紀錄不符（可能已由官方啟動器更新，或被其他工具修改）。');
+    } else if (current?.format === 'win-standalone-1' && current.build === build &&
+        current.patched && sha256File(active) === current.patched) {
       console.log(`目前已套用：${labelOf(current.settings)}`);
     } else {
       console.log('目前是原版遊戲檔。');
     }
-    const plan = planEffects(active, { optimizeEffects, customEffects });
+    const plan = planEffects(active, { optimizeEffects, customEffects, verifyPayload: !patched });
     reportEffects(plan, { optimizeEffects, customEffects, mode });
     return;
   }
 
   guardWrite(directory, 'standalone', build);
-  mkdirSync(join(directory, backupFolder), { recursive: true });
+  mkdirSync(backupDir, { recursive: true });
   let state = info(statePath) ? readJson(statePath) : undefined;
-  const live = sha256File(active);
 
   if (state && state.build !== build) {
-    console.log(`遊戲已從 ${state.build} 更新為 ${build}，舊備份不再使用。`);
+    console.log(`遊戲已從 ${state.build} 更新為 ${build}，舊還原紀錄不再使用。`);
     state = undefined;
   }
 
+  const markRestored = (stamp, undoFile) => {
+    const restored = {
+      format: 'win-standalone-2',
+      build,
+      status: 'restored',
+      original: stamp,
+    };
+    writeJsonDurable(statePath, restored);
+    const staleUndo = join(backupDir, undoFile || `undo.${build}.json`);
+    if (existsSync(staleUndo)) unlinkSync(staleUndo);
+    state = restored;
+  };
+
   const restoreOriginal = () => {
-    if (!state?.original || !existsSync(backupPath) || sha256File(backupPath) !== state.original) {
-      throw new Error('找不到可驗證的原始 GGPK 備份。請用官方啟動器修復遊戲檔。');
-    }
-    if (live === state.original) {
-      console.log(`目前已是原版遊戲檔（PoE 2 ${build}）。`);
+    if (state?.format === 'win-standalone-1') {
+      const live = sha256File(active);
+      if (!state.original || !existsSync(legacyBackupPath) || sha256File(legacyBackupPath) !== state.original) {
+        throw new Error('找不到可驗證的原始 GGPK 備份。請用官方啟動器修復遊戲檔。');
+      }
+      if (live === state.original) {
+        console.log(`目前已是原版遊戲檔（PoE 2 ${build}）。`);
+        return;
+      }
+      if (state.patched && live !== state.patched) {
+        throw new Error('目前 GGPK 既不是備份的原版，也不是本工具寫入的特效檔。請用官方啟動器修復遊戲檔。');
+      }
+      copyVerified(legacyBackupPath, active + '.poe2-restore');
+      replaceFile(active + '.poe2-restore', active);
+      state = undefined;
+      console.log(`已還原套用前的遊戲檔（PoE 2 ${build}）。`);
       return;
     }
-    if (state.patched && live !== state.patched) {
-      throw new Error('目前 GGPK 既不是備份的原版，也不是本工具寫入的特效檔。請用官方啟動器修復遊戲檔。');
+
+    if (state?.format !== 'win-standalone-2') {
+      throw new Error('找不到可驗證的原始 GGPK 還原紀錄。若目前不是原版，請用官方啟動器修復遊戲檔。');
     }
-    copyVerified(backupPath, active + '.poe2-restore');
-    replaceFile(active + '.poe2-restore', active);
+
+    let liveStamp;
+    try {
+      liveStamp = archiveStamp(fingerprintArchive(active, { verifyPayload: false }));
+    } catch (error) {
+      if (state.status !== 'applying') throw error;
+    }
+    if (liveStamp && sameContent(liveStamp, state.original) && liveStamp.digest === liveStamp.storedDigest) {
+      const sizeChanged = !sameStamp(liveStamp, state.original);
+      const undoPath = join(backupDir, state.undoFile || `undo.${build}.json`);
+      if (state.status !== 'restored' || sizeChanged || existsSync(undoPath)) {
+        markRestored(liveStamp, state.undoFile);
+      }
+      console.log(sizeChanged
+        ? `官方啟動器已將 Content.ggpk 還原為原版內容（PoE 2 ${build}），已清除舊的還原紀錄。`
+        : `目前已是原版遊戲檔（PoE 2 ${build}）。`);
+      return;
+    }
+
+    if (state.status === 'restored') {
+      console.log(`目前沒有本工具套用的特效需要還原（PoE 2 ${build}，Content.ggpk 自上次還原後已有變動，可能已由官方啟動器更新）。`);
+      return;
+    }
+
+    const undoPath = join(backupDir, state.undoFile || `undo.${build}.json`);
+    if (!existsSync(undoPath)) {
+      throw new Error('找不到可驗證的原始 GGPK 還原紀錄。請用官方啟動器修復遊戲檔。');
+    }
+    const undo = readJson(undoPath);
+    if (state.status === 'applied' && (!liveStamp || !sameStamp(liveStamp, state.patched))) {
+      throw new Error('目前 Content.ggpk 既不是紀錄中的原版，也不是本工具寫入的特效檔（可能是官方啟動器已更新遊戲檔，或被其他工具修改），無法使用舊還原紀錄還原。若要確認為官方原版，請先用官方啟動器更新或修復遊戲檔；若確認已是原版，請刪除遊戲資料夾內的 .poe2-win-effects 資料夾後再重新套用。');
+    }
+    restoreArchiveUndo(active, undo);
+    markRestored(state.original, state.undoFile);
     console.log(`已還原套用前的遊戲檔（PoE 2 ${build}）。`);
   };
 
@@ -147,51 +297,137 @@ export function applyStandalone(directory, { mode, launch, optimizeEffects, cust
   }
 
   const wanted = settingsOf(optimizeEffects, customEffects);
-  if (state?.patched && live === state.patched && sameSettings(state.settings, wanted)) {
-    console.log(`目前已是這個版本的${labelOf(wanted)}。`);
-    if (launch) launchGame(directory, 'standalone');
-    return;
-  }
-
-  if (state?.patched && live === state.patched) {
-    console.log(`將從「${labelOf(state.settings)}」切換為「${labelOf(wanted)}」，並從原始檔重新套用。`);
+  if (state?.format === 'win-standalone-2' && state.status === 'applying') {
+    console.log('偵測到上一次套用未完成，先還原為原版遊戲檔。');
     restoreOriginal();
-  } else if (state?.original && live !== state.original) {
-    throw new Error('目前 GGPK 與備份不符。請先還原，或用官方啟動器修復遊戲檔。');
+  } else if (state?.format === 'win-standalone-1') {
+    const live = sha256File(active);
+    if (state.patched && live === state.patched && sameSettings(state.settings, wanted)) {
+      console.log(`目前已是這個版本的${labelOf(wanted)}。`);
+      if (launch) launchGame(directory, 'standalone');
+      return;
+    }
+    if (state.patched && live === state.patched) {
+      console.log(`將從「${labelOf(state.settings)}」切換為「${labelOf(wanted)}」，並從原始檔重新套用。`);
+      restoreOriginal();
+    } else if (state.original && live !== state.original) {
+      throw new Error('目前 GGPK 與備份不符。請先還原，或用官方啟動器修復遊戲檔。');
+    }
   }
 
-  const originalDigest = sha256File(active);
-  if (!existsSync(backupPath) || sha256File(backupPath) !== originalDigest) {
-    console.log('正在備份原始 Content.ggpk。官網版檔案很大，這一步需要足夠磁碟空間。');
-    copyVerified(active, backupPath);
+  let source = fingerprintArchive(active, { verifyPayload: false });
+  const initialStamp = archiveStamp(source);
+  if (state?.format === 'win-standalone-2' && state.status === 'applied') {
+    if (sameStamp(initialStamp, state.patched)) {
+      if (sameSettings(state.settings, wanted)) {
+        console.log(`目前已是這個版本的${labelOf(wanted)}。`);
+        if (launch) launchGame(directory, 'standalone');
+        return;
+      }
+      console.log(`將從「${labelOf(state.settings)}」切換為「${labelOf(wanted)}」，並先還原再重新套用。`);
+      restoreOriginal();
+      source = fingerprintArchive(active, { verifyPayload: true });
+    } else if (sameContent(initialStamp, state.original) && initialStamp.digest === initialStamp.storedDigest) {
+      const sizeChanged = !sameStamp(initialStamp, state.original);
+      markRestored(initialStamp, state.undoFile);
+      console.log(sizeChanged
+        ? `偵測到官方啟動器已將 Content.ggpk 還原為原版內容（PoE 2 ${build}），已清除舊還原紀錄並將重新套用。`
+        : `偵測到 Content.ggpk 已是原版內容（PoE 2 ${build}），已清除舊還原紀錄並將重新套用。`);
+    } else {
+      throw new Error('目前 Content.ggpk 與套用紀錄不符（可能是官方啟動器已發布更新，或被其他工具修改）。請先用官方啟動器確認遊戲檔為最新原版；若確認已是官方原版，請刪除遊戲資料夾內的 .poe2-win-effects 資料夾後再重新套用。');
+    }
   }
 
-  const source = fingerprintArchive(active);
+  if (source.digest !== source.storedDigest) {
+    throw new Error('目前 Content.ggpk 的索引校驗與檔案紀錄不符（可能是未還原的修改檔或檔案損毀）。請先還原或用官方啟動器修復遊戲檔。');
+  }
+
+  const originalStamp = archiveStamp(source);
   console.log(`正在檢查官網版 PoE 2 ${build} 的特效檔。`);
   const plan = planEffects(active, { prepareChanges: true, optimizeEffects, customEffects });
   reportEffects(plan, { optimizeEffects, customEffects, mode: 'apply' });
   if (plan.changes.length === 0) throw new Error('沒有可寫入的特效變更。');
 
-  const staged = join(directory, backupFolder, 'Content.ggpk.staged');
-  if (existsSync(staged)) unlinkSync(staged);
-  copyFileSync(active, staged);
-  writeStagedRecords(staged, source, plan.changes);
-  console.log('重新讀取工作副本，核對特效資源。');
-  verifyEffectContents(staged, plan.effectContents);
-  const verified = planEffects(staged, { optimizeEffects, customEffects });
-  if (verified.digest === plan.digest) throw new Error('工作副本的讀回驗證失敗');
+  const undoFile = `undo.${build}.json`;
+  const undoPath = join(backupDir, undoFile);
+  let savedUndo = null;
+  let dirty = false;
 
-  guardWrite(directory, 'standalone', build);
-  if (sha256File(active) !== originalDigest) throw new Error('換檔前 GGPK 已變動，已停止。');
-  replaceFile(staged, active);
-  writeJson(statePath, {
-    format: 'win-standalone-1',
-    build,
-    original: originalDigest,
-    patched: sha256File(active),
-    settings: wanted,
-  });
-  console.log(`特效已套用（${labelOf(wanted)}）。原始檔備份在 ${backupPath}`);
+  try {
+    writeStagedRecords(active, source, plan.changes, {
+      preserveDigests: true,
+      beforeWrite(undo) {
+        guardWrite(directory, 'standalone', build);
+        const growth = BigInt(undo.patchedSize - undo.originalSize);
+        const required = growth + standaloneSpaceMargin;
+        const free = availableBytes(directory);
+        if (free !== undefined && free < required) {
+          throw new Error(`磁碟剩餘空間不足：套用需要約 ${formatGiB(required)}，目前僅剩 ${formatGiB(free)}。`);
+        }
+        writeJsonDurable(undoPath, undo);
+        writeJsonDurable(statePath, {
+          format: 'win-standalone-2',
+          build,
+          status: 'applying',
+          undoFile,
+          original: originalStamp,
+          settings: wanted,
+        });
+        savedUndo = undo;
+      },
+      onDirty() {
+        dirty = true;
+      },
+    });
+    console.log('重新讀取遊戲檔，核對特效資源。');
+    verifyEffectContents(active, plan.effectContents, { verifyPayload: false });
+    const verified = archiveStamp(fingerprintArchive(active, { verifyPayload: false }));
+    if (verified.size !== savedUndo.patchedSize ||
+        verified.digest !== savedUndo.patchedDigest ||
+        verified.digest === source.digest ||
+        verified.storedDigest !== source.storedDigest ||
+        verified.rootDigest !== source.rootDigest ||
+        verified.indexOffset !== savedUndo.patchedIndexOffset) {
+      throw new Error('套用後的讀回驗證失敗');
+    }
+    writeJsonDurable(statePath, {
+      format: 'win-standalone-2',
+      build,
+      status: 'applied',
+      undoFile,
+      original: originalStamp,
+      patched: verified,
+      settings: wanted,
+    });
+  } catch (error) {
+    if (dirty && savedUndo) {
+      console.error('套用或驗證失敗，正在自動還原 Content.ggpk...');
+      try {
+        restoreArchiveUndo(active, savedUndo);
+        writeJsonDurable(statePath, {
+          format: 'win-standalone-2',
+          build,
+          status: 'restored',
+          original: originalStamp,
+        });
+        if (existsSync(undoPath)) unlinkSync(undoPath);
+      } catch (rollbackError) {
+        throw new Error(`${error.message}\n自動還原也失敗：${rollbackError.message}。請重新執行還原或用官方啟動器修復遊戲檔。`);
+      }
+    } else if (savedUndo) {
+      writeJsonDurable(statePath, {
+        format: 'win-standalone-2',
+        build,
+        status: 'restored',
+        original: originalStamp,
+      });
+      if (existsSync(undoPath)) unlinkSync(undoPath);
+    }
+    throw error;
+  }
+
+  console.log(`特效已套用（${labelOf(wanted)}）。還原紀錄已保存在 ${undoPath}`);
+  console.log('日後遇到官方更新遊戲前，請先點「還原原版（更新遊戲用）」。');
   if (launch) launchGame(directory, 'standalone');
 }
 

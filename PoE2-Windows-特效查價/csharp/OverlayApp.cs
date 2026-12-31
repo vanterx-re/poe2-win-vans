@@ -34,7 +34,7 @@ static class OverlayApp {
   }
 }
 
-sealed class OverlayForm : Form {
+sealed class OverlayForm : PoeForm {
   readonly string root;
   readonly string node;
   readonly string service;
@@ -70,6 +70,7 @@ sealed class OverlayForm : Form {
   DateTime? copyAt;
   bool drag;
   Point dragAt;
+  IntPtr lastGameHwnd = IntPtr.Zero;
 
   Panel searchHost;
   TextBox search;
@@ -85,6 +86,24 @@ sealed class OverlayForm : Form {
   Timer timer;
   PoeWheelFilter wheelFilter;
   Font[] keepFonts;
+
+  protected override bool ShowWithoutActivation { get { return true; } }
+
+  protected override CreateParams CreateParams {
+    get {
+      CreateParams cp = base.CreateParams;
+      cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008;
+      return cp;
+    }
+  }
+
+  protected override void WndProc(ref Message m) {
+    if (m.Msg == 0x0021) {
+      m.Result = new IntPtr(3);
+      return;
+    }
+    base.WndProc(ref m);
+  }
 
   public OverlayForm(string root) {
     this.root = root;
@@ -166,13 +185,16 @@ sealed class OverlayForm : Form {
     search.HandleCreated += delegate {
       Native.SendMessage(search.Handle, 0x1501, new IntPtr(1), "輸入物品名稱");
     };
+    search.MouseDown += delegate { ActivateForInput(search); };
 
     close = new PoeRoundButton();
     close.Text = "×"; close.Left = 328; close.Top = 4; close.Width = 28; close.Height = 26;
     close.Radius = 8;
     close.BackColor = searchHost.BackColor;
+    close.HoverColor = Color.FromArgb(62, 62, 68);
     close.ForeColor = muted;
     close.Font = fonts.Button(11);
+    close.DisableFocus();
     searchHost.Controls.Add(close);
 
     suggest = new Panel();
@@ -191,9 +213,11 @@ sealed class OverlayForm : Form {
     trade.Width = 168; trade.Height = 28;
     trade.Radius = 8;
     trade.BackColor = chip;
+    trade.HoverColor = Color.FromArgb(64, 64, 70);
     trade.ForeColor = ink;
     trade.Font = fonts.Button(9);
     trade.Visible = false;
+    trade.DisableFocus();
     Controls.Add(trade);
 
     advanced = new PoeRoundButton();
@@ -201,9 +225,11 @@ sealed class OverlayForm : Form {
     advanced.Width = 88; advanced.Height = 28;
     advanced.Radius = 8;
     advanced.BackColor = chip;
+    advanced.HoverColor = Color.FromArgb(64, 64, 70);
     advanced.ForeColor = ink;
     advanced.Font = fonts.Button(9);
     advanced.Visible = false;
+    advanced.DisableFocus();
     Controls.Add(advanced);
 
     panel = new PoeDarkScroll();
@@ -229,6 +255,7 @@ sealed class OverlayForm : Form {
     slack.OffBorder = Color.FromArgb(168, 168, 172);
     slack.Checked = settings.allowSlack;
     slack.Visible = false;
+    slack.DisableFocus();
     Controls.Add(slack);
 
     research = new PoeRoundButton();
@@ -236,9 +263,11 @@ sealed class OverlayForm : Form {
     research.Width = 148; research.Height = 30;
     research.Radius = 8;
     research.BackColor = gold;
+    research.HoverColor = Color.FromArgb(245, 214, 148);
     research.ForeColor = Color.FromArgb(28, 24, 16);
     research.Font = fonts.Button(9);
     research.Visible = false;
+    research.DisableFocus();
     Controls.Add(research);
 
     keepFonts = new Font[] { Font, search.Font, close.Font, trade.Font, advanced.Font, slack.Font, research.Font };
@@ -277,6 +306,7 @@ sealed class OverlayForm : Form {
       pending[id] = true;
     };
     research.Click += delegate {
+      RestoreGameFocus();
       ShowNotice("查價中…");
       Dictionary<string, object> body = NewOp("research");
       body["conditions"] = conditions;
@@ -309,8 +339,8 @@ sealed class OverlayForm : Form {
     menu.Items.Add("搜尋物品價格…", null, delegate {
       PlaceForm();
       if (view == null) ShowNotice("輸入物品名稱，或在遊戲中指著物品按 Control + C。");
-      Show();
-      search.Focus();
+      ShowOverlayNoActivate();
+      ActivateForInput(search);
     });
     ToolStripMenuItem leagueItem = new ToolStripMenuItem("聯盟");
     menu.Items.Add(leagueItem);
@@ -338,8 +368,43 @@ sealed class OverlayForm : Form {
 
   void SetRoundRegion() {
     Rectangle rect = new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height));
+    Region oldRegion = Region;
     using (GraphicsPath path = PoeDraw.RoundRect(rect, 12)) {
       Region = new Region(path);
+    }
+    if (oldRegion != null) {
+      try { oldRegion.Dispose(); } catch {}
+    }
+  }
+
+  void ShowOverlayNoActivate() {
+    if (!Visible) {
+      Visible = true;
+    }
+    if (IsHandleCreated) {
+      Native.SetWindowPos(
+        Handle,
+        Native.HWND_TOPMOST,
+        Left, Top, Width, Height,
+        Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW
+      );
+    }
+  }
+
+  void ActivateForInput(TextBox box) {
+    if (box == null || box.IsDisposed || !IsHandleCreated) return;
+    Native.SetForegroundWindow(Handle);
+    box.Focus();
+  }
+
+  void RestoreGameFocus() {
+    if (lastGameHwnd == IntPtr.Zero || !IsHandleCreated) return;
+    if (!Native.IsWindow(lastGameHwnd)) {
+      lastGameHwnd = IntPtr.Zero;
+      return;
+    }
+    if (Native.GetForegroundWindow() == Handle) {
+      Native.SetForegroundWindow(lastGameHwnd);
     }
   }
 
@@ -485,16 +550,16 @@ sealed class OverlayForm : Form {
 
   bool GameFocused() {
     IntPtr hwnd = Native.GetForegroundWindow();
+    if (hwnd == IntPtr.Zero || (IsHandleCreated && hwnd == Handle)) return false;
     uint processId;
     Native.GetWindowThreadProcessId(hwnd, out processId);
     try {
       using (Process process = Process.GetProcessById((int)processId)) {
-        string name = process.ProcessName;
-        string[] names = new string[] {
-          "PathOfExile", "PathOfExile_x64", "PathOfExileSteam", "PathOfExile_x64Steam", "PathOfExile_KG", "Client"
-        };
-        for (int i = 0; i < names.Length; i++) {
-          if (names[i] == name) return true;
+        string name = process.ProcessName ?? "";
+        if (name.StartsWith("PathOfExile", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "Client", StringComparison.OrdinalIgnoreCase)) {
+          lastGameHwnd = hwnd;
+          return true;
         }
       }
     } catch { return false; }
@@ -506,6 +571,14 @@ sealed class OverlayForm : Form {
     Rectangle screen = Screen.FromPoint(mouse).WorkingArea;
     int x = Math.Min(mouse.X + 18, screen.Right - Width - 8);
     int y = Math.Min(mouse.Y + 18, screen.Bottom - Height - 8);
+    Left = Math.Max(screen.Left + 8, x);
+    Top = Math.Max(screen.Top + 8, y);
+  }
+
+  void ClampToScreen() {
+    Rectangle screen = Screen.FromRectangle(Bounds).WorkingArea;
+    int x = Math.Min(Left, screen.Right - Width - 8);
+    int y = Math.Min(Top, screen.Bottom - Height - 8);
     Left = Math.Max(screen.Left + 8, x);
     Top = Math.Max(screen.Top + 8, y);
   }
@@ -550,7 +623,7 @@ sealed class OverlayForm : Form {
       y += 40;
     }
     Height = Math.Max(120, y + 8);
-    if (Visible) PlaceForm();
+    if (Visible) ClampToScreen();
     Invalidate();
   }
 
@@ -673,7 +746,6 @@ sealed class OverlayForm : Form {
     wantAdvanced = false;
     if (openAdvanced) ShowAdvanced();
     else FitOverlay();
-    if (Visible) PlaceForm();
   }
 
   int SelectedCount() {
@@ -742,6 +814,7 @@ sealed class OverlayForm : Form {
       box.TickColor = Color.FromArgb(28, 24, 16);
       box.OffFill = panelBg;
       box.OffBorder = Color.FromArgb(168, 168, 172);
+      box.DisableFocus();
       object conditionId = JsonUtil.Get(condition, "id");
       PoeCheck boxRef = box;
       box.CheckedChanged += delegate { SetConditionSelected(conditionId, boxRef.Checked); };
@@ -782,6 +855,8 @@ sealed class OverlayForm : Form {
         edit.Text = shown;
         edit.Tag = conditionId;
         TextBox editRef = edit;
+        edit.MouseDown += delegate { ActivateForInput(editRef); };
+        edit.TextChanged += delegate { SetConditionInput(conditionId, editRef.Text); };
         edit.Leave += delegate { SetConditionInput(conditionId, editRef.Text); };
         panel.Content.Controls.Add(edit);
         rowBottom = Math.Max(rowBottom, edit.Bottom);
@@ -813,6 +888,7 @@ sealed class OverlayForm : Form {
   }
 
   void HideForm() {
+    RestoreGameFocus();
     Hide();
     panel.Visible = false;
     slack.Visible = false;
@@ -824,18 +900,19 @@ sealed class OverlayForm : Form {
 
   void SelectSuggestion(object chosen) {
     if (chosen == null) return;
+    RestoreGameFocus();
     searchBusy = true;
     search.Text = "";
     searchBusy = false;
     ShowNotice("查價中…");
-    Show();
+    ShowOverlayNoActivate();
     Dictionary<string, object> body = NewOp("select");
     body["name"] = chosen;
     int pick = SendRequest(body);
     pending[pick] = true;
     object reply = WaitReply(pick, 25);
     suggest.Visible = false;
-    if (reply != null && JsonUtil.Get(reply, "view") != null) { RenderView(JsonUtil.Get(reply, "view")); PlaceForm(); Show(); }
+    if (reply != null && JsonUtil.Get(reply, "view") != null) { RenderView(JsonUtil.Get(reply, "view")); ShowOverlayNoActivate(); }
     else if (reply != null && JsonUtil.Str(JsonUtil.Get(reply, "error")).Length > 0) ShowNotice(JsonUtil.Str(JsonUtil.Get(reply, "error")));
     else {
       ShowNotice("查價服務沒有回應，已重新啟動。請再搜尋一次。");
@@ -903,7 +980,7 @@ sealed class OverlayForm : Form {
         suggest.Visible = false;
         UiDispose.ClearOwned(suggest, keepFonts);
         if (view != null) { details.Visible = true; RenderView(view); }
-        else { ShowNotice("輸入物品名稱，或在遊戲中指著物品按 Control + C。"); Show(); }
+        else { ShowNotice("輸入物品名稱，或在遊戲中指著物品按 Control + C。"); ShowOverlayNoActivate(); }
         return;
       }
       details.Visible = false;
@@ -985,7 +1062,7 @@ sealed class OverlayForm : Form {
           copyAt = null;
           PlaceForm();
           ShowNotice("遊戲沒有複製到物品。請確認滑鼠停在物品上，再按一次 Control + C。");
-          Show();
+          ShowOverlayNoActivate();
         }
         cWasDown = cDown;
         return;
@@ -1005,7 +1082,7 @@ sealed class OverlayForm : Form {
       if (parsed == null) {
         PlaceForm();
         ShowNotice("查價服務沒有回應，已重新啟動。請再按一次 Control + C。");
-        Show();
+        ShowOverlayNoActivate();
         StartLookupService();
         if (serviceReady) SendLeagueSettings();
         return;
@@ -1016,7 +1093,7 @@ sealed class OverlayForm : Form {
       if (control && cDown) { holdStart = DateTime.UtcNow; holdFired = false; }
       PlaceForm();
       ShowNotice("查價中…");
-      Show();
+      ShowOverlayNoActivate();
       Dictionary<string, object> lookBody = NewOp("lookup");
       lookBody["text"] = text;
       int look = SendRequest(lookBody);
@@ -1027,12 +1104,12 @@ sealed class OverlayForm : Form {
         StartLookupService();
         if (serviceReady) SendLeagueSettings();
       } else if (JsonUtil.Str(JsonUtil.Get(reply, "error")).Length > 0) ShowNotice(JsonUtil.Str(JsonUtil.Get(reply, "error")));
-      else if (JsonUtil.Get(reply, "view") != null) { RenderView(JsonUtil.Get(reply, "view")); PlaceForm(); }
+      else if (JsonUtil.Get(reply, "view") != null) { RenderView(JsonUtil.Get(reply, "view")); ShowOverlayNoActivate(); }
     } catch (Exception ex) {
       try {
         PlaceForm();
         ShowNotice(ex.Message);
-        Show();
+        ShowOverlayNoActivate();
       } catch {}
     } finally {
       tickBusy = false;
