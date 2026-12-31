@@ -108,7 +108,8 @@ export class PriceLookup {
       conditions: [], slack: 0, looseness: 0,
     };
     const name = item.unique ?? item.base;
-    if (!name && !item.stats.length) {
+    const hasMap = item.properties?.map && Object.keys(item.properties.map).length > 0;
+    if (!name && !item.stats.length && !hasMap) {
       view.status = `對照表裡找不到「${item.title}」，可能是新版本才加入的物品。`;
       return view;
     }
@@ -135,12 +136,12 @@ export class PriceLookup {
     } else if (item.unidentified && (item.rarity === 'rare' || item.rarity === 'magic')) {
       query = unidentifiedQuery(item);
       view.listTitle = '未鑑定同款最低價' + (item.unidentifiedTier ? `（階級 ${item.unidentifiedTier} 以上）` : '');
-    } else if (item.rarity === 'rare' || (item.rarity === 'magic' && item.stats.length)) {
+    } else if (item.rarity === 'rare' || (item.rarity === 'magic' && (item.stats.length || item.itemClass === 'Waystones'))) {
       automatic = similarSearch(item, 0, this.allowSlack);
       if (automatic) {
         query = automatic.query;
         similar = true;
-        view.listTitle = '類似裝備最低價';
+        view.listTitle = item.itemClass === 'Waystones' ? '類似換界石最低價' : '類似裝備最低價';
         view.listNote = automatic.summary;
       } else view.status = '讀不到可搜尋的詞綴。稀有裝備的價格由詞綴決定，無法只用名稱查價。';
     } else if (item.base) {
@@ -214,7 +215,7 @@ export class PriceLookup {
     const item = {
       rarity: name.unique ? 'unique' : 'other', unique: name.unique ? name : null,
       base: name.unique ? null : name, title: name.zh || name.en, stats: [],
-      properties: { physicalDPS: 0, elementalDPS: 0, defences: {}, raisedQuality: false },
+      properties: { physicalDPS: 0, elementalDPS: 0, defences: {}, map: {}, areaLevel: null, raisedQuality: false },
       uniqueStats: [], runes: [], sockets: 0, corrupted: false, unidentified: false, fromGame: false,
     };
     if (name.unique) item.unique = this.dictionary.names.find(entry => entry.en === name.en && entry.k === 'u') ?? name;

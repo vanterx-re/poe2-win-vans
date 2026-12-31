@@ -70,10 +70,12 @@ function labelOf(stat, sources) {
   if (StatRules.totalNames[stat.stat] && stat.value != null) {
     return `${StatRules.totalNames[stat.stat]} ${Number(stat.value.toFixed(1))}`;
   }
+  const enchant = stat.ids[0]?.startsWith('enchant.');
   let text = stat.text.replace(/\[(?:[^\|\]]*\|)?([^\]]*)\]/g, '$1');
   text = text.replace(/\(-?[\d.]+\s*[-–—]\s*-?[\d.]+\)/g, '');
-  text = text.replace(/\s*\((implicit|crafted|fractured|desecrated)\)$|\s*[—–-]\s*(無法變動的值|Unscalable Value)$/g, '');
+  text = text.replace(/\s*[(（](implicit|enchant|crafted|fractured|desecrated|附魔)[)）]$|\s*[—–-]\s*(無法變動的值|Unscalable Value)$/g, '');
   if (stat.merged && stat.value != null) text += `（合計 ${Math.abs(Number(stat.value.toFixed(1)))}）`;
+  if (enchant) return `${text}（附魔）`;
   return stat.implicit ? `${text}（固定）` : text;
 }
 
@@ -131,9 +133,15 @@ export function conditionInvalid(condition) {
   return parseBound(condition.input) == null;
 }
 
+function rangeOf(condition) {
+  if (condition.exact) return { min: condition.bound, max: condition.bound };
+  return condition.lowerIsBetter ? { max: condition.bound } : { min: condition.bound };
+}
+
 function statFilters(condition) {
   return (condition.stat?.ids ?? []).map(id => {
     if (condition.bound == null) return { id };
+    if (condition.exact) return { id, value: { min: condition.bound, max: condition.bound } };
     const maximum = condition.lowerIsBetter ?? ((condition.stat?.value ?? 0) < 0);
     return { id, value: maximum ? { max: condition.bound } : { min: condition.bound } };
   });
@@ -173,9 +181,7 @@ export function uniqueConditions(item) {
     }
   }
   for (const stat of item.uniqueStats) {
-    const text = labelOf(stat, []).replaceAll('\n', ' ');
-    const enchant = stat.ids[0].startsWith('enchant.');
-    const shown = enchant ? text.replace(/\s*\(enchant\)$/, '') + '（附魔）' : text;
+    const shown = labelOf(stat, []).replaceAll('\n', ' ');
     conditions.push({
       id: stat.ids[0], label: shown, selected: false, stat,
       bound: stat.value == null ? null : Math.round(stat.value * 100) / 100,
@@ -188,20 +194,30 @@ export function uniqueConditions(item) {
   return conditions;
 }
 
+function applyExtraFilters(chosen, filters) {
+  const equipment = {};
+  const map = {};
+  const misc = {};
+  for (const condition of chosen) {
+    if (condition.property && condition.bound != null) equipment[condition.property] = rangeOf(condition);
+    if (condition.map && condition.bound != null) map[condition.map] = rangeOf(condition);
+    if (condition.misc) {
+      if (condition.misc.value != null) misc[condition.misc.key] = { option: condition.misc.value ? 'true' : 'false' };
+      else if (condition.bound != null) misc[condition.misc.key] = rangeOf(condition);
+    }
+  }
+  if (Object.keys(equipment).length) filters.equipment_filters = { filters: equipment };
+  if (Object.keys(map).length) filters.map_filters = { filters: map };
+  if (Object.keys(misc).length) filters.misc_filters = { filters: misc };
+}
+
 function customUnique(item, name, chosen, conditions) {
   const query = named(name, item.base?.en);
   let groups = requireConditions(chosen);
-  const equipment = {};
-  const misc = {};
-  for (const condition of chosen) {
-    if (condition.property && condition.bound != null) equipment[condition.property] = { min: condition.bound };
-    if (condition.misc) misc[condition.misc.key] = { option: condition.misc.value ? 'true' : 'false' };
-  }
   if (!groups.length) groups = [{ type: 'and', filters: [] }];
   query.stats = groups;
   const filters = {};
-  if (Object.keys(equipment).length) filters.equipment_filters = { filters: equipment };
-  if (Object.keys(misc).length) filters.misc_filters = { filters: misc };
+  applyExtraFilters(chosen, filters);
   if (Object.keys(filters).length) query.filters = filters;
   return { query, summary: `自選 ${chosen.length} 項條件全部符合`, conditions };
 }
@@ -220,20 +236,116 @@ export function customSearch(item, conditions, looseness, slack = 0) {
   }
   if (!groups.length) groups = [{ type: 'and', filters: [] }];
   query.stats = groups;
-  const equipment = {};
-  for (const condition of chosen) {
-    if (condition.property && condition.bound != null) equipment[condition.property] = { min: condition.bound };
-  }
-  if (Object.keys(equipment).length) query.filters.equipment_filters = { filters: equipment };
+  applyExtraFilters(chosen, query.filters);
+  const scaled = !chosen.some(item => item.input != null) && chosen.some(item => !item.exact && !item.misc && item.bound != null);
   return {
     query,
     summary: `自選 ${chosen.length} 項條件` + (missing > 0 ? `中至少 ${chosen.length - missing} 項` : '全部符合') +
-      (chosen.some(item => item.input != null) ? '' : `，數值達 ${Math.round(ratios[looseness] * 100)}%`),
+      (scaled ? `，數值達 ${Math.round(ratios[looseness] * 100)}%` : ''),
     conditions, slack: missing, looseness,
   };
 }
 
+const waystoneStats = [
+  { key: 'map_bonus', label: '換界石掉落機率', short: '掉落機率', core: true },
+  { key: 'map_iir', label: '物品稀有度', short: '物品稀有度', core: true },
+  { key: 'map_packsize', label: '怪物群大小', short: '怪群', core: false },
+  { key: 'map_rare_monsters', label: '怪物稀有度', short: '怪物稀有度', core: false },
+  { key: 'map_magic_monsters', label: '怪物效能', short: '怪物效能', core: false },
+];
+
+function waystoneSearch(item, looseness = 0) {
+  const query = kind(item);
+  if (!query) return null;
+  const ratio = ratios[looseness];
+  const props = item.properties ?? {};
+  const mapProps = props.map ?? {};
+  const mapFilters = {};
+  const conditions = [];
+  const notes = [];
+
+  const tier = mapProps.map_tier;
+  if (tier != null && tier > 0) {
+    mapFilters.map_tier = { min: tier, max: tier };
+    conditions.push({
+      id: 'map_tier',
+      label: `換界石階級 ${tier}`,
+      selected: true,
+      pinned: true,
+      map: 'map_tier',
+      bound: tier,
+      exact: true,
+    });
+    notes.push(`階級 ${tier}`);
+  }
+
+  let scaledSelected = 0;
+  for (const entry of waystoneStats) {
+    const value = mapProps[entry.key];
+    if (value == null || value <= 0) continue;
+    const bound = Math.max(1, Math.floor(value * ratio));
+    const selected = looseness < loosest || entry.core;
+    conditions.push({
+      id: entry.key,
+      label: `${entry.label} +${value}%`,
+      selected,
+      map: entry.key,
+      bound,
+    });
+    if (selected) {
+      mapFilters[entry.key] = { min: bound };
+      notes.push(`${entry.short} ≥ ${bound}%`);
+      scaledSelected++;
+    }
+  }
+
+  if (!Object.keys(mapFilters).length) return null;
+
+  if (mapProps.map_revives != null && mapProps.map_revives > 0) {
+    conditions.push({
+      id: 'map_revives',
+      label: `可用的復活數 ${mapProps.map_revives}`,
+      selected: false,
+      map: 'map_revives',
+      bound: mapProps.map_revives,
+    });
+  }
+  if (props.areaLevel != null && props.areaLevel > 0) {
+    conditions.push({
+      id: 'area_level',
+      label: `怪物等級 ${props.areaLevel}`,
+      selected: false,
+      misc: { key: 'area_level' },
+      bound: props.areaLevel,
+    });
+  }
+  conditions.push({
+    id: 'corrupted',
+    label: item.corrupted ? '已汙染' : '未汙染',
+    selected: false,
+    misc: { key: 'corrupted', value: item.corrupted },
+  });
+
+  const enchants = item.stats.filter(stat => stat.ids[0]?.startsWith('enchant.'));
+  const others = item.stats.filter(stat => !stat.ids[0]?.startsWith('enchant.'));
+  for (const stat of [...enchants, ...others]) {
+    conditions.push(conditionOf(stat, false, {}, looseness));
+  }
+
+  query.stats = [{ type: 'and', filters: [] }];
+  query.filters.map_filters = { filters: mapFilters };
+  if (scaledSelected > 0) notes.push(`數值達 ${Math.round(ratio * 100)}%`);
+  return {
+    query,
+    summary: (looseness > 0 ? '已放寬：' : '') + notes.join('，'),
+    conditions,
+    slack: 0,
+    looseness,
+  };
+}
+
 export function similarSearch(item, looseness = 0, allowSlack = true) {
+  if (item.itemClass === 'Waystones') return waystoneSearch(item, looseness);
   if (!item.stats.length) return null;
   const category = item.itemClass ? categories[item.itemClass] : undefined;
   const gear = category ? category.startsWith('weapon.') || category.startsWith('armour.') || category.startsWith('accessory.') : false;

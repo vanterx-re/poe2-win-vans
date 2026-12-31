@@ -102,12 +102,12 @@ StatRules.resolve = (ids, itemClass) => {
 };
 
 function properties(lines, corrupted) {
-  const result = { physicalDPS: 0, elementalDPS: 0, defences: {}, raisedQuality: false };
+  const result = { physicalDPS: 0, elementalDPS: 0, defences: {}, map: {}, areaLevel: null, raisedQuality: false };
   let quality = 0, speed = 0, physical = 0, elemental = 0;
   for (const line of lines) {
     const colon = [...line].findIndex(ch => ch === ':' || ch === '：');
     if (colon < 0) continue;
-    const label = line.slice(0, colon).trim().toLowerCase();
+    const label = replace(/\[(?:[^\|\]]*\|)?([^\]]*)\]/g, line.slice(0, colon), '$1').trim().toLowerCase();
     const numbers = statParts(line.slice(colon + 1)).numbers;
     if (!numbers.length) continue;
     const first = numbers[0];
@@ -119,6 +119,14 @@ function properties(lines, corrupted) {
     else if (label === '護甲值' || label === 'armour') result.defences.ar = first;
     else if (label === '閃避值' || label === 'evasion rating') result.defences.ev = first;
     else if (label === '能量護盾' || label === 'energy shield') result.defences.es = first;
+    else if (['換界石階級', '地圖階級', '階級', 'waystone tier', 'map tier'].includes(label)) result.map.map_tier = first;
+    else if (label === '換界石掉落機率' || label === 'waystone drop chance') result.map.map_bonus = first;
+    else if (label === '物品稀有度' || label === 'item rarity') result.map.map_iir = first;
+    else if (['怪群大小', '怪物群大小', 'pack size', 'monster pack size'].includes(label)) result.map.map_packsize = first;
+    else if (label === '怪物稀有度' || label === 'monster rarity') result.map.map_rare_monsters = first;
+    else if (['怪物效能', '怪物效用', 'monster effectiveness'].includes(label)) result.map.map_magic_monsters = first;
+    else if (label === '可用的復活數' || label === 'revives available') result.map.map_revives = first;
+    else if (['怪物等級', 'monster level', '區域等級', 'area level'].includes(label)) result.areaLevel = first;
   }
   const scale = corrupted || quality >= 20 ? 1 : 1.2 / (1 + quality / 100);
   result.raisedQuality = scale > 1;
@@ -241,7 +249,7 @@ export class ItemDictionary {
     if (!header || header.length > 8) return null;
     const item = {
       rarity: 'other', itemClass: null, title: '', unique: null, base: null, stats: [],
-      properties: { physicalDPS: 0, elementalDPS: 0, defences: {}, raisedQuality: false },
+      properties: { physicalDPS: 0, elementalDPS: 0, defences: {}, map: {}, areaLevel: null, raisedQuality: false },
       uniqueStats: [], runes: [], sockets: 0, corrupted: false, unidentified: false,
       unidentifiedTier: null, fromGame: false,
     };
@@ -318,7 +326,9 @@ export class ItemDictionary {
       const modSections = sections.slice((levelIndex < 0 ? 0 : levelIndex) + 1);
       const advanced = modSections.flat().some(line => line.startsWith('{'));
       item.runes = this.runeStats(modSections, item.itemClass);
-      const replaceable = line => line.endsWith('(rune)') || line.endsWith('(enchant)') || line.endsWith('(added rune)');
+      const keepEnchant = item.itemClass === 'Waystones';
+      const isEnchantLine = line => /[(（](?:enchant|附魔)[)）]$/.test(line);
+      const replaceable = line => line.endsWith('(rune)') || isEnchantLine(line) || line.endsWith('(added rune)');
       let implicitSection;
       if (!advanced && levelIndex >= 0) {
         const filled = modSections.map((section, index) => ({ section, index })).filter(({ section }) =>
@@ -330,6 +340,7 @@ export class ItemDictionary {
       }
       modSections.forEach((section, index) => {
         let implicit = index === implicitSection;
+        let enchant = false;
         let skip = false;
         let inModifier = !advanced;
         let tier;
@@ -337,14 +348,16 @@ export class ItemDictionary {
           if (line.startsWith('{')) {
             const head = line.split('"')[0].split('—')[0].toLowerCase();
             implicit = head.includes('固定詞綴') || head.includes('implicit') || head.includes('暗黙');
-            skip = head.includes('附魔') || head.includes('enchant') || head.includes('エンチャント');
+            enchant = head.includes('附魔') || head.includes('enchant') || head.includes('エンチャント');
+            skip = enchant && !keepEnchant;
             inModifier = true;
             const found = line.match(/(階層|階級|Tier)\s*[:：]\s*\d+/);
             tier = found ? Number(found[0].replace(/\D/g, '')) : undefined;
             continue;
           }
-          if (!inModifier || skip || replaceable(line)) continue;
-          const stat = this.matchStat(line, implicit || line.endsWith('(implicit)'), item.itemClass);
+          const lineEnchant = enchant || isEnchantLine(line);
+          if (!inModifier || skip || line.endsWith('(rune)') || line.endsWith('(added rune)') || (lineEnchant && !keepEnchant)) continue;
+          const stat = this.matchStat(line, !lineEnchant && (implicit || line.endsWith('(implicit)')), item.itemClass, lineEnchant ? 'enchant.' : null);
           if (!stat) continue;
           stat.tier = tier;
           const same = item.stats.findIndex(existing => existing.ids.join() === stat.ids.join());
@@ -357,6 +370,14 @@ export class ItemDictionary {
           } else item.stats.push(stat);
         }
       });
+    }
+    if (item.itemClass === 'Waystones') {
+      if (item.rarity === 'other') {
+        item.properties = properties(sections.slice(1, levelIndex < 0 ? sections.length : levelIndex).flat(), item.corrupted);
+      }
+      const tierFromBase = item.base?.en?.match(/^Waystone\s*\(Tier\s+(\d+)\)$/i)
+        ?? cleaned.map(line => line.match(/(?:Waystone\s*\(Tier|換界石\s*[(（]階級)\s*(\d+)\s*[)）]/i)).find(Boolean);
+      if (tierFromBase) item.properties.map.map_tier = Number(tierFromBase[1]);
     }
     return item;
   }

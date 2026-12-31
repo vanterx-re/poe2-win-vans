@@ -798,7 +798,11 @@ sealed class OverlayForm : PoeForm {
     for (int i = 0; i < conditions.Count; i++) {
       object condition = conditions[i];
       object stat = JsonUtil.Get(condition, "stat");
-      bool editable = JsonUtil.Get(condition, "property") != null || (stat != null && JsonUtil.Get(stat, "value") != null);
+      object misc = JsonUtil.Get(condition, "misc");
+      bool editable = JsonUtil.Get(condition, "property") != null
+        || JsonUtil.Get(condition, "map") != null
+        || (misc != null && JsonUtil.Get(misc, "value") == null)
+        || (stat != null && JsonUtil.Get(stat, "value") != null);
       int editWidth = 52;
       int editLeft = width - editWidth;
       int markLeft = editLeft - 18;
@@ -833,7 +837,9 @@ sealed class OverlayForm : PoeForm {
       if (editable) {
         Label mark = new Label();
         mark.AutoSize = true;
-        mark.Text = JsonUtil.Bool(JsonUtil.Get(condition, "shownAsMaximum")) ? "≤" : "≥";
+        mark.Text = JsonUtil.Bool(JsonUtil.Get(condition, "exact"))
+          ? "="
+          : (JsonUtil.Bool(JsonUtil.Get(condition, "shownAsMaximum")) ? "≤" : "≥");
         mark.ForeColor = muted;
         mark.BackColor = panelBg;
         mark.Font = fonts.Ui(8);

@@ -868,7 +868,7 @@ function Fill-AdvancedRows([int]$width) {
   $hint = Add-WrapLabel $panel.Content '勾選搜尋條件，點數值可修改' (New-UiFont 8) $muted 0 $width
   $y = $hint.Bottom + 6
   foreach ($condition in $script:conditions) {
-    $editable = $condition.property -or ($condition.stat -and $condition.stat.value -ne $null)
+    $editable = $condition.property -or $condition.map -or ($condition.misc -and $condition.misc.value -eq $null) -or ($condition.stat -and $condition.stat.value -ne $null)
     $editWidth = 52
     $editLeft = $width - $editWidth
     $markLeft = $editLeft - 18
@@ -904,7 +904,7 @@ function Fill-AdvancedRows([int]$width) {
     if ($editable) {
       $mark = New-Object System.Windows.Forms.Label
       $mark.AutoSize = $true
-      $mark.Text = if ($condition.shownAsMaximum) { '≤' } else { '≥' }
+      $mark.Text = if ($condition.exact) { '=' } elseif ($condition.shownAsMaximum) { '≤' } else { '≥' }
       $mark.ForeColor = $muted
       $mark.BackColor = $panelBg
       $mark.Font = New-UiFont 8
