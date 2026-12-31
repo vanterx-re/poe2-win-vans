@@ -55,7 +55,7 @@ static class LauncherApp {
   }
 }
 
-sealed class LauncherForm : Form {
+sealed class LauncherForm : PoeForm {
   readonly string root;
   readonly string node;
   readonly string apply;
@@ -119,6 +119,8 @@ sealed class LauncherForm : Form {
 
   LauncherSettings settings;
   Process overlay;
+  readonly object applyLock = new object();
+  Process activeApply;
   bool busy;
   bool overlayStarting;
   TextBox log;
@@ -126,6 +128,9 @@ sealed class LauncherForm : Form {
   PoeRoundButton pick;
   PoeRoundButton check;
   PoeRoundButton updateBtn;
+  PoeRoundButton restoreBtn;
+  PoeRoundButton customBtn;
+  PoeRoundButton applyBtn;
   PoeCheck price;
   ToolTip pathTip;
   Dictionary<string, PoeCheck> customBoxes;
@@ -135,9 +140,13 @@ sealed class LauncherForm : Form {
   PoeRoundButton customSave;
   PoeRoundButton customApply;
   Label customHint;
+  bool updatingCustomChecks;
+  int[] customDetailHeights;
   string skillMode = "none";
   string updatePhase = "idle";
   AvailableUpdate updateAvailable;
+  AvailableUpdate pendingUpdateOffer;
+  LauncherVersion pendingUpdateCurrent;
   bool updateManual;
   bool updatePresenting;
   WebClient updateClient;
@@ -196,7 +205,7 @@ sealed class LauncherForm : Form {
     return "\"" + escaped + "\"";
   }
 
-  NodeResult InvokeNode(string[] nodeArguments) {
+  ProcessStartInfo CreateNodeStartInfo(string[] nodeArguments) {
     ProcessStartInfo psi = new ProcessStartInfo();
     psi.FileName = node;
     StringBuilder args = new StringBuilder();
@@ -212,11 +221,24 @@ sealed class LauncherForm : Form {
     psi.CreateNoWindow = true;
     psi.StandardOutputEncoding = new UTF8Encoding(false);
     psi.StandardErrorEncoding = new UTF8Encoding(false);
+    return psi;
+  }
+
+  NodeResult InvokeNode(string[] nodeArguments) {
+    ProcessStartInfo psi = CreateNodeStartInfo(nodeArguments);
     Process process = null;
     try {
       process = Process.Start(psi);
+      string stderr = "";
+      System.Threading.Thread errThread = new System.Threading.Thread(delegate() {
+        try {
+          stderr = process.StandardError.ReadToEnd();
+        } catch {}
+      });
+      errThread.IsBackground = true;
+      errThread.Start();
       string stdout = process.StandardOutput.ReadToEnd();
-      string stderr = process.StandardError.ReadToEnd();
+      errThread.Join();
       process.WaitForExit();
       if (stdout == null) stdout = "";
       if (stderr == null) stderr = "";
@@ -246,38 +268,32 @@ sealed class LauncherForm : Form {
   }
 
   void BuildUi() {
+    SuspendLayout();
     Text = "PoE2 Windows 特效與查價";
     AutoScaleMode = AutoScaleMode.None;
     ClientSize = new Size(560, 720);
     MinimumSize = new Size(576, 760);
     StartPosition = FormStartPosition.CenterScreen;
     BackColor = page;
+    GradientTop = page;
+    GradientBottom = mist;
     Font = fonts.Ui(10);
     ForeColor = ink;
-    Paint += delegate(object sender, PaintEventArgs e) {
-      try {
-        Rectangle rect = ClientRectangle;
-        if (rect.Width < 1 || rect.Height < 1) return;
-        using (LinearGradientBrush brush = new LinearGradientBrush(rect, page, mist, 90f)) {
-          e.Graphics.FillRectangle(brush, rect);
-        }
-      } catch (Exception ex) {
-        WriteStartupLog("paint form: " + ex.Message);
-      }
-    };
 
     Panel mark = new Panel();
     mark.Left = 256; mark.Top = 18; mark.Width = 48; mark.Height = 48;
     mark.BackColor = page;
     mark.Paint += delegate(object sender, PaintEventArgs e) {
       try {
+        PaintGradientSlice(e.Graphics, mark);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        e.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
         Rectangle box = new Rectangle(0, 0, 48, 48);
         using (LinearGradientBrush brush = new LinearGradientBrush(box, jadeBright, jade, 45f)) {
-          e.Graphics.FillEllipse(brush, 1, 1, 46, 46);
+          e.Graphics.FillEllipse(brush, 1.5f, 1.5f, 45f, 45f);
         }
         using (Pen pen = new Pen(brass, 1.5f)) {
-          e.Graphics.DrawEllipse(pen, 1, 1, 45, 45);
+          e.Graphics.DrawEllipse(pen, 1.5f, 1.5f, 45f, 45f);
         }
       } catch (Exception ex) {
         WriteStartupLog("paint mark: " + ex.Message);
@@ -325,9 +341,9 @@ sealed class LauncherForm : Form {
     pick = StyleGhostButton("切換 ▾", 400, 152, 78, 28, 14, 10);
     Controls.Add(pick);
 
-    AddAction("還原原版（更新遊戲用）", 192, "restore", delegate { RunApply(new string[] { "--restore", "--launch" }); });
-    AddAction("自訂特效優化…", 240, "restore", delegate { ShowCustomDialog(); });
-    AddAction("自訂特效優化並啟動", 288, "play", delegate {
+    restoreBtn = AddAction("還原原版（更新遊戲用）", 192, "restore", delegate { RunApply(new string[] { "--restore", "--launch" }); });
+    customBtn = AddAction("自訂特效優化…", 240, "restore", delegate { ShowCustomDialog(); });
+    applyBtn = AddAction("自訂特效優化並啟動", 288, "play", delegate {
       if (string.IsNullOrEmpty(settings.custom)) {
         MessageBox.Show("請先開啟「自訂特效優化…」，選擇項目後按「儲存設定」。");
         return;
@@ -400,8 +416,9 @@ sealed class LauncherForm : Form {
     priceCard.Controls.Add(hint);
 
     pick.Click += delegate {
-      RefreshInstalls();
-      bool missing = !(settings.gameDir.Length > 0 && Directory.Exists(settings.gameDir)) && installs.Count == 0;
+      bool hasValidDir = settings.gameDir.Length > 0 && Directory.Exists(settings.gameDir);
+      if (!hasValidDir && installs.Count == 0) RefreshInstalls();
+      bool missing = !hasValidDir && installs.Count == 0;
       if (missing) PickGameFolder(true);
       else ShowInstallMenu();
     };
@@ -410,7 +427,7 @@ sealed class LauncherForm : Form {
       settings.priceCheck = price.Checked;
       SaveSettings();
       if (price.Checked) StartOverlay();
-      else StopOverlay();
+      else StopOverlay(false);
     };
 
     pathTip.SetToolTip(updateBtn, "檢查並安裝啟動器的新版本");
@@ -432,7 +449,24 @@ sealed class LauncherForm : Form {
         WriteStartupLog(ex.Message);
       }
     };
+    FormClosing += delegate(object sender, FormClosingEventArgs e) {
+      if (!busy) return;
+      DialogResult answer = MessageBox.Show(
+        this,
+        "正在處理遊戲檔案，現在關閉可能導致套用中斷，確定要強制關閉嗎？",
+        "確認關閉",
+        MessageBoxButtons.YesNo,
+        MessageBoxIcon.Warning,
+        MessageBoxDefaultButton.Button2
+      );
+      if (answer != DialogResult.Yes) {
+        e.Cancel = true;
+        return;
+      }
+      TerminateActiveApply();
+    };
     FormClosed += delegate {
+      TerminateActiveApply();
       bool keepOverlay = price.Checked && overlay != null;
       try { keepOverlay = keepOverlay && !overlay.HasExited; } catch { keepOverlay = false; }
       if (!keepOverlay) StopOverlay();
@@ -445,6 +479,7 @@ sealed class LauncherForm : Form {
     };
 
     try { if (File.Exists(logPath)) File.Delete(logPath); } catch {}
+    ResumeLayout(false);
   }
 
   PoeRoundButton StyleGhostButton(string text, int left, int top, int width, int height, int radius, float fontSize) {
@@ -504,10 +539,73 @@ sealed class LauncherForm : Form {
     return new string[] { "--game-dir", settings.gameDir, "--edition", settings.edition };
   }
 
+  void SyncActionButtons() {
+    bool canAct = !busy;
+    if (restoreBtn != null) restoreBtn.Enabled = canAct;
+    if (customBtn != null) customBtn.Enabled = canAct;
+    if (applyBtn != null) applyBtn.Enabled = canAct;
+    if (pick != null) pick.Enabled = canAct;
+    if (check != null) check.Enabled = canAct && updatePhase == "idle";
+  }
+
+  void SetBusy(bool value) {
+    busy = value;
+    UseWaitCursor = value;
+    SyncActionButtons();
+  }
+
+  void AppendLogAsync(string line) {
+    if (line == null || IsDisposed || !IsHandleCreated) return;
+    try {
+      BeginInvoke((MethodInvoker)delegate {
+        if (IsDisposed || log == null || log.IsDisposed) return;
+        WriteLog(line);
+      });
+    } catch (ObjectDisposedException) {
+    } catch (InvalidOperationException) {
+    }
+  }
+
+  void OfferPendingUpdate() {
+    AvailableUpdate pending = pendingUpdateOffer;
+    LauncherVersion current = pendingUpdateCurrent;
+    pendingUpdateOffer = null;
+    pendingUpdateCurrent = null;
+    if (pending == null || current == null) return;
+    if (IsDisposed || busy || updatePhase != "idle" || updatePresenting) return;
+    OfferAvailableUpdate(pending, current);
+  }
+
+  void FinishApply(string errorMessage) {
+    if (IsDisposed || !IsHandleCreated) return;
+    try {
+      BeginInvoke((MethodInvoker)delegate {
+        if (IsDisposed) return;
+        if (!string.IsNullOrEmpty(errorMessage)) WriteLog(errorMessage);
+        SetBusy(false);
+        RefreshStatus();
+        OfferPendingUpdate();
+      });
+    } catch (ObjectDisposedException) {
+    } catch (InvalidOperationException) {
+    }
+  }
+
+  void TerminateActiveApply() {
+    lock (applyLock) {
+      if (activeApply == null) return;
+      try {
+        if (!activeApply.HasExited) activeApply.Kill();
+      } catch {}
+      activeApply = null;
+    }
+  }
+
   void RunApply(string[] extra) {
     if (busy) return;
-    busy = true;
-    UseWaitCursor = true;
+    SetBusy(true);
+    Process process = null;
+    bool started = false;
     try {
       string[] current = CurrentArgs();
       string[] applyArgs = new string[current.Length + extra.Length];
@@ -517,14 +615,54 @@ sealed class LauncherForm : Form {
       string[] nodeArgs = new string[applyArgs.Length + 1];
       nodeArgs[0] = apply;
       Array.Copy(applyArgs, 0, nodeArgs, 1, applyArgs.Length);
-      NodeResult result = InvokeNode(nodeArgs);
-      WriteLog(result.Text.TrimEnd());
+
+      process = new Process();
+      process.StartInfo = CreateNodeStartInfo(nodeArgs);
+      process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+        if (e.Data != null) AppendLogAsync(e.Data);
+      };
+      process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) {
+        if (e.Data != null) AppendLogAsync(e.Data);
+      };
+      process.Start();
+      started = true;
+      lock (applyLock) {
+        activeApply = process;
+      }
+      process.BeginOutputReadLine();
+      process.BeginErrorReadLine();
+
+      Process running = process;
+      System.Threading.Thread waiter = new System.Threading.Thread(delegate() {
+        string errorMessage = null;
+        try {
+          running.WaitForExit();
+        } catch (Exception ex) {
+          errorMessage = ex.Message;
+        } finally {
+          lock (applyLock) {
+            if (activeApply == running) activeApply = null;
+            try { running.Dispose(); } catch {}
+          }
+          FinishApply(errorMessage);
+        }
+      });
+      waiter.IsBackground = true;
+      waiter.Start();
     } catch (Exception ex) {
+      if (process != null) {
+        lock (applyLock) {
+          if (activeApply == process) activeApply = null;
+          if (started) {
+            try { if (!process.HasExited) process.Kill(); } catch {}
+          }
+          try { process.Dispose(); } catch {}
+        }
+      }
       WriteLog(ex.Message);
-    } finally {
-      busy = false;
-      UseWaitCursor = false;
+      SetBusy(false);
       RefreshStatus();
+      OfferPendingUpdate();
     }
   }
 
@@ -650,7 +788,8 @@ sealed class LauncherForm : Form {
       SelectInstall(installs[0]);
       return true;
     }
-    Form dialog = new Form();
+    PoeForm dialog = new PoeForm();
+    dialog.SuspendLayout();
     dialog.Text = "選擇遊戲版本";
     dialog.AutoScaleMode = AutoScaleMode.None;
     dialog.ClientSize = new Size(420, 120 + installs.Count * 44);
@@ -664,6 +803,7 @@ sealed class LauncherForm : Form {
     prompt.Text = "這台電腦找到多個安裝。選擇後會記住，之後可以隨時按「切換」更改。";
     prompt.Left = 20; prompt.Top = 16; prompt.Width = 380; prompt.Height = 40;
     prompt.ForeColor = ink;
+    prompt.BackColor = page;
     dialog.Controls.Add(prompt);
     int top = 64;
     for (int i = 0; i < installs.Count; i++) {
@@ -675,6 +815,8 @@ sealed class LauncherForm : Form {
       button.BackColor = Color.FromArgb(236, 255, 255, 255);
       button.ForeColor = ink;
       button.BorderColor = Color.FromArgb(50, ink);
+      button.HoverColor = Color.FromArgb(255, 232, 240, 234);
+      button.PressedColor = Color.FromArgb(255, 198, 216, 208);
       button.Font = fonts.Button(10);
       button.Click += delegate {
         SelectInstall(chosen);
@@ -691,17 +833,19 @@ sealed class LauncherForm : Form {
     later.BackColor = Color.FromArgb(236, 255, 255, 255);
     later.ForeColor = ink;
     later.BorderColor = Color.FromArgb(50, ink);
+    later.HoverColor = Color.FromArgb(255, 232, 240, 234);
+    later.PressedColor = Color.FromArgb(255, 198, 216, 208);
     later.Font = fonts.Button(10);
     later.Click += delegate { dialog.DialogResult = DialogResult.Cancel; dialog.Close(); };
     dialog.Controls.Add(later);
     dialog.ClientSize = new Size(420, top + 56);
+    dialog.ResumeLayout(false);
     dialog.ShowDialog(this);
     dialog.Dispose();
     return !string.IsNullOrEmpty(settings.gameDir);
   }
 
   void ShowInstallMenu() {
-    RefreshInstalls();
     RefreshStatus();
     ContextMenuStrip menu = new ContextMenuStrip();
     menu.Font = fonts.Ui(9);
@@ -777,13 +921,18 @@ sealed class LauncherForm : Form {
   }
 
   void SetCustomChecks(string[] ids) {
-    string[] options = CustomOptionIds();
-    for (int i = 0; i < options.Length; i++) {
-      customBoxes[options[i]].Checked = Contains(ids, options[i]);
+    updatingCustomChecks = true;
+    try {
+      string[] options = CustomOptionIds();
+      for (int i = 0; i < options.Length; i++) {
+        customBoxes[options[i]].Checked = Contains(ids, options[i]);
+      }
+      if (Contains(ids, "skills")) skillMode = "skills";
+      else if (Contains(ids, "basic")) skillMode = "basic";
+      else skillMode = "none";
+    } finally {
+      updatingCustomChecks = false;
     }
-    if (Contains(ids, "skills")) skillMode = "skills";
-    else if (Contains(ids, "basic")) skillMode = "basic";
-    else skillMode = "none";
     UpdateSkillButtons();
     UpdateCustomActions();
   }
@@ -807,10 +956,16 @@ sealed class LauncherForm : Form {
   }
 
   void StyleSkillButton(PoeRoundButton button, bool on) {
-    button.BackColor = on ? macBlue : Color.FromArgb(236, 255, 255, 255);
-    button.ForeColor = on ? Color.White : ink;
-    button.HoverColor = on ? macBlueDeep : Color.FromArgb(255, 232, 240, 234);
-    button.PressedColor = on ? Color.FromArgb(0x00, 0x55, 0xb8) : Color.FromArgb(255, 198, 216, 208);
+    Color targetBack = on ? macBlue : Color.FromArgb(236, 255, 255, 255);
+    Color targetFore = on ? Color.White : ink;
+    Color targetBorder = on ? Color.Transparent : Color.FromArgb(50, ink);
+    Color targetHover = on ? macBlueDeep : Color.FromArgb(255, 232, 240, 234);
+    Color targetPressed = on ? Color.FromArgb(0x00, 0x55, 0xb8) : Color.FromArgb(255, 198, 216, 208);
+    if (button.BackColor != targetBack) button.BackColor = targetBack;
+    if (button.ForeColor != targetFore) button.ForeColor = targetFore;
+    if (button.BorderColor != targetBorder) { button.BorderColor = targetBorder; button.Invalidate(); }
+    button.HoverColor = targetHover;
+    button.PressedColor = targetPressed;
   }
 
   void UpdateSkillButtons() {
@@ -821,9 +976,9 @@ sealed class LauncherForm : Form {
 
   void UpdateCustomActions() {
     bool ready = GetCustomChoice().Count > 0;
-    customSave.Enabled = ready;
-    customApply.Enabled = ready;
-    customHint.Visible = !ready;
+    if (customSave.Enabled != ready) customSave.Enabled = ready;
+    if (customApply.Enabled != ready) customApply.Enabled = ready;
+    if (customHint.Visible != !ready) customHint.Visible = !ready;
   }
 
   bool SaveCustomChoice() {
@@ -850,7 +1005,8 @@ sealed class LauncherForm : Form {
   }
 
   void ShowCustomDialog() {
-    Form dialog = new Form();
+    PoeForm dialog = new PoeForm();
+    dialog.SuspendLayout();
     dialog.Text = "自訂特效優化";
     dialog.AutoScaleMode = AutoScaleMode.None;
     dialog.StartPosition = FormStartPosition.CenterParent;
@@ -880,7 +1036,7 @@ sealed class LauncherForm : Form {
     dialogTitle.Text = "自訂特效優化";
     dialogTitle.Font = fonts.Title(18);
     dialogTitle.ForeColor = ink;
-    dialogTitle.BackColor = Color.Transparent;
+    dialogTitle.BackColor = page;
     dialogTitle.Left = margin; dialogTitle.Top = 16; dialogTitle.Width = 400; dialogTitle.Height = 36;
     dialogTitle.AutoSize = false;
     dialog.Controls.Add(dialogTitle);
@@ -929,9 +1085,13 @@ sealed class LauncherForm : Form {
     Array.Copy(customSceneDetails, optionDetails, customSceneDetails.Length);
     Array.Copy(customAdditionalDetails, 0, optionDetails, customSceneDetails.Length, customAdditionalDetails.Length);
 
-    int[] detailHeights = new int[optionIds.Length];
-    for (int index = 0; index < optionIds.Length; index++) {
-      detailHeights[index] = MeasureWrapHeight(optionDetails[index], optionDetailFont, textWidth);
+    int[] detailHeights = customDetailHeights;
+    if (detailHeights == null || detailHeights.Length != optionIds.Length) {
+      detailHeights = new int[optionIds.Length];
+      for (int index = 0; index < optionIds.Length; index++) {
+        detailHeights[index] = MeasureWrapHeight(optionDetails[index], optionDetailFont, textWidth);
+      }
+      customDetailHeights = detailHeights;
     }
     int[] rowTops = new int[8];
     int rowTop = 126;
@@ -957,7 +1117,7 @@ sealed class LauncherForm : Form {
       optionTitle.Text = optionLabels[index];
       optionTitle.Font = optionTitleFont;
       optionTitle.ForeColor = ink;
-      optionTitle.BackColor = Color.Transparent;
+      optionTitle.BackColor = page;
       optionTitle.Left = left + textInset; optionTitle.Top = top; optionTitle.Width = textWidth; optionTitle.Height = titleLine;
       optionTitle.AutoSize = false;
       optionTitle.TextAlign = ContentAlignment.MiddleLeft;
@@ -965,13 +1125,13 @@ sealed class LauncherForm : Form {
       detail.Text = optionDetails[index];
       detail.Font = optionDetailFont;
       detail.ForeColor = detailInk;
-      detail.BackColor = Color.Transparent;
+      detail.BackColor = page;
       detail.Left = left + textInset; detail.Top = top + titleLine + detailGap; detail.Width = textWidth; detail.Height = detailHeights[index];
       detail.AutoSize = false;
       PoeCheck boxRef = box;
       optionTitle.Click += delegate { boxRef.Checked = !boxRef.Checked; };
       detail.Click += delegate { boxRef.Checked = !boxRef.Checked; };
-      box.CheckedChanged += delegate { UpdateCustomActions(); };
+      box.CheckedChanged += delegate { if (!updatingCustomChecks) UpdateCustomActions(); };
       dialog.Controls.Add(box);
       dialog.Controls.Add(optionTitle);
       dialog.Controls.Add(detail);
@@ -987,7 +1147,7 @@ sealed class LauncherForm : Form {
     skillLabel.Text = "技能粒子";
     skillLabel.Font = optionTitleFont;
     skillLabel.ForeColor = ink;
-    skillLabel.BackColor = Color.Transparent;
+    skillLabel.BackColor = page;
     skillLabel.AutoSize = false;
     skillLabel.TextAlign = ContentAlignment.MiddleLeft;
     skillLabel.Left = margin; skillLabel.Top = skillTop; skillLabel.Width = 96; skillLabel.Height = skillButtonHeight;
@@ -1012,7 +1172,7 @@ sealed class LauncherForm : Form {
     skillNote.Text = "精簡技能粒子時，會保留主要技能形狀、範圍提示，以及怪物共用的技能特效。";
     skillNote.Font = noteFont;
     skillNote.ForeColor = detailInk;
-    skillNote.BackColor = Color.Transparent;
+    skillNote.BackColor = page;
     skillNote.AutoSize = false;
     skillNote.Left = margin; skillNote.Top = noteTop; skillNote.Width = noteWidth;
     skillNote.Height = MeasureWrapHeight(skillNote.Text, noteFont, noteWidth);
@@ -1022,7 +1182,7 @@ sealed class LauncherForm : Form {
     applyNote.Text = "套用時會從原始遊戲檔重新建立所選設定。要恢復全部原始畫面，可使用「還原原版（更新遊戲用）」。";
     applyNote.Font = noteFont;
     applyNote.ForeColor = detailInk;
-    applyNote.BackColor = Color.Transparent;
+    applyNote.BackColor = page;
     applyNote.AutoSize = false;
     applyNote.Left = margin; applyNote.Top = skillNote.Top + skillNote.Height + 6; applyNote.Width = noteWidth;
     applyNote.Height = MeasureWrapHeight(applyNote.Text, noteFont, noteWidth);
@@ -1036,7 +1196,7 @@ sealed class LauncherForm : Form {
     customHint.Text = "請至少選擇一項優化。";
     customHint.Font = fonts.Ui(9, FontStyle.Bold);
     customHint.ForeColor = inkSoft;
-    customHint.BackColor = Color.Transparent;
+    customHint.BackColor = page;
     customHint.AutoSize = false;
     customHint.TextAlign = ContentAlignment.MiddleLeft;
     customHint.Left = margin; customHint.Top = footerTop; customHint.Width = 220; customHint.Height = 36;
@@ -1097,6 +1257,7 @@ sealed class LauncherForm : Form {
     UpdateSkillButtons();
     UpdateCustomActions();
 
+    dialog.ResumeLayout(false);
     DialogResult result = dialog.ShowDialog(this);
     dialog.Dispose();
     if (result == DialogResult.Yes) RunApply(new string[] { "--custom-effects", settings.custom, "--launch" });
@@ -1112,74 +1273,46 @@ sealed class LauncherForm : Form {
     return button;
   }
 
-  void KillChildNode(int parentPid) {
+  static void TerminateOverlayProcess(Process proc) {
+    if (proc == null) return;
+    int overlayPid = 0;
+    try { overlayPid = proc.Id; } catch {}
     try {
-      Process[] nodes = Process.GetProcessesByName("node");
-      for (int i = 0; i < nodes.Length; i++) {
-        try {
-          int pid = nodes[i].Id;
-          ProcessParent parent = QueryParent(pid);
-          if (parent.ParentId == parentPid) {
-            try { nodes[i].Kill(); } catch {}
-          }
-        } catch {}
-        try { nodes[i].Dispose(); } catch {}
+      if (!proc.HasExited) {
+        try { proc.CloseMainWindow(); } catch {}
+        try { proc.WaitForExit(350); } catch {}
+        try { if (!proc.HasExited) proc.Kill(); } catch {}
+        try { proc.WaitForExit(1500); } catch {}
       }
     } catch {}
-  }
-
-  struct ProcessParent {
-    public int ParentId;
-  }
-
-  static ProcessParent QueryParent(int pid) {
-    ProcessParent result = new ProcessParent();
-    try {
-      using (Process process = Process.GetProcessById(pid)) {
-        // Fallback: match overlay node by command line via WMI-free scan of MainModule is unreliable.
-      }
-    } catch {}
-    try {
-      ProcessStartInfo psi = new ProcessStartInfo();
-      psi.FileName = Path.Combine(Environment.SystemDirectory, "wbem", "wmic.exe");
-      if (!File.Exists(psi.FileName)) psi.FileName = "wmic.exe";
-      psi.Arguments = "process where ProcessId=" + pid + " get ParentProcessId /value";
-      psi.UseShellExecute = false;
-      psi.RedirectStandardOutput = true;
-      psi.CreateNoWindow = true;
-      using (Process wmic = Process.Start(psi)) {
-        string output = wmic.StandardOutput.ReadToEnd();
-        wmic.WaitForExit();
-        Match match = Regex.Match(output ?? "", @"ParentProcessId=(\d+)");
-        if (match.Success) result.ParentId = int.Parse(match.Groups[1].Value);
-      }
-    } catch {}
-    return result;
+    if (overlayPid != 0) Native.KillChildProcesses(overlayPid, "node.exe");
+    try { proc.Dispose(); } catch {}
   }
 
   void StopOverlay() {
-    if (overlay != null) {
-      int overlayPid = 0;
-      try { overlayPid = overlay.Id; } catch {}
-      try {
-        if (!overlay.HasExited) {
-          try { overlay.CloseMainWindow(); } catch {}
-          System.Threading.Thread.Sleep(500);
-          try { if (!overlay.HasExited) overlay.Kill(); } catch {}
-          try { overlay.WaitForExit(2000); } catch {}
-        }
-      } catch {}
-      if (overlayPid != 0) KillChildNode(overlayPid);
-      try { overlay.Dispose(); } catch {}
-    }
+    StopOverlay(true);
+  }
+
+  void StopOverlay(bool wait) {
+    Process old = overlay;
     overlay = null;
+    if (old == null) return;
+    if (wait) {
+      TerminateOverlayProcess(old);
+      return;
+    }
+    System.Threading.Thread cleaner = new System.Threading.Thread(delegate() {
+      TerminateOverlayProcess(old);
+    });
+    cleaner.IsBackground = true;
+    cleaner.Start();
   }
 
   void StartOverlay() {
     if (overlayStarting) return;
     overlayStarting = true;
     try {
-      StopOverlay();
+      StopOverlay(false);
       string exe = Application.ExecutablePath;
       ProcessStartInfo psi = new ProcessStartInfo();
       psi.FileName = exe;
@@ -1187,15 +1320,25 @@ sealed class LauncherForm : Form {
       psi.WorkingDirectory = root;
       psi.UseShellExecute = false;
       psi.CreateNoWindow = true;
-      overlay = Process.Start(psi);
-      System.Threading.Thread.Sleep(800);
-      if (overlay.HasExited) {
-        string detail = "查價器啟動後立刻結束，結束代碼 " + overlay.ExitCode + "。";
-        string overlayLog = Path.Combine(root, "overlay-error.log");
-        if (File.Exists(overlayLog)) detail = detail + "\r\n" + File.ReadAllText(overlayLog);
-        WriteLog(detail);
-        WriteStartupLog(detail);
-      }
+      Process started = Process.Start(psi);
+      overlay = started;
+      System.Threading.Thread monitor = new System.Threading.Thread(delegate() {
+        try {
+          System.Threading.Thread.Sleep(800);
+          if (overlay != started || started == null || !started.HasExited) return;
+          int code = 0;
+          try { code = started.ExitCode; } catch {}
+          string detail = "查價器啟動後立刻結束，結束代碼 " + code + "。";
+          string overlayLog = Path.Combine(root, "overlay-error.log");
+          try {
+            if (File.Exists(overlayLog)) detail = detail + "\r\n" + File.ReadAllText(overlayLog);
+          } catch {}
+          WriteStartupLog(detail);
+          AppendLogAsync(detail);
+        } catch {}
+      });
+      monitor.IsBackground = true;
+      monitor.Start();
     } finally {
       overlayStarting = false;
     }
@@ -1290,7 +1433,7 @@ sealed class LauncherForm : Form {
     }
     bool idle = phase == "idle";
     updateBtn.Enabled = idle;
-    check.Enabled = idle;
+    SyncActionButtons();
     if (idle) SetUpdateIdleStyle();
     PlaceUpdateButton();
   }
@@ -1519,11 +1662,10 @@ sealed class LauncherForm : Form {
       updateAvailable = update;
       SetUpdatePhase("idle", 0);
       if (update != null) {
-        if (!manual) {
-          while (busy && !IsDisposed) {
-            Application.DoEvents();
-            System.Threading.Thread.Sleep(200);
-          }
+        if (!manual && busy) {
+          pendingUpdateOffer = update;
+          pendingUpdateCurrent = current;
+          return;
         }
         if (IsDisposed || updatePhase != "idle" || updatePresenting) return;
         OfferAvailableUpdate(update, current);
@@ -1549,7 +1691,8 @@ sealed class LauncherForm : Form {
     updatePresenting = true;
     bool accepted = false;
     try {
-      Form dialog = new Form();
+      PoeForm dialog = new PoeForm();
+      dialog.SuspendLayout();
       dialog.Text = "發現新版本 " + update.Version.Text;
       dialog.AutoScaleMode = AutoScaleMode.None;
       dialog.ClientSize = new Size(420, 230);
@@ -1565,7 +1708,7 @@ sealed class LauncherForm : Form {
       heading.Text = "發現新版本 " + update.Version.Text;
       heading.Font = fonts.Button(12);
       heading.ForeColor = ink;
-      heading.BackColor = Color.Transparent;
+      heading.BackColor = page;
       heading.Left = 20; heading.Top = 16; heading.Width = 380; heading.Height = 28;
       dialog.Controls.Add(heading);
 
@@ -1577,7 +1720,7 @@ sealed class LauncherForm : Form {
       detail.Text = string.Join("\r\n\r\n", lines.ToArray());
       detail.Font = fonts.Ui(9);
       detail.ForeColor = inkSoft;
-      detail.BackColor = Color.Transparent;
+      detail.BackColor = page;
       detail.Left = 20; detail.Top = 50; detail.Width = 380; detail.Height = 110;
       dialog.Controls.Add(detail);
 
@@ -1606,6 +1749,7 @@ sealed class LauncherForm : Form {
       now.Click += delegate { dialog.DialogResult = DialogResult.OK; dialog.Close(); };
       dialog.Controls.Add(now);
 
+      dialog.ResumeLayout(false);
       accepted = dialog.ShowDialog(this) == DialogResult.OK;
       dialog.Dispose();
     } finally {
@@ -1651,6 +1795,12 @@ sealed class LauncherForm : Form {
   void InvokeUpdateButton() {
     if (updatePhase != "idle") return;
     if (updateAvailable != null) {
+      if (busy) {
+        ShowUpdateMessage("暫時無法更新", "請等目前的操作完成後，再按右上角的更新按鈕。", true);
+        return;
+      }
+      pendingUpdateOffer = null;
+      pendingUpdateCurrent = null;
       LauncherVersion current = ReadInstalledVersion();
       if (current == null) current = updateCurrent;
       if (current != null) OfferAvailableUpdate(updateAvailable, current);

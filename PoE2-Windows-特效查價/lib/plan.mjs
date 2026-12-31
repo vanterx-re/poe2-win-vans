@@ -7,7 +7,7 @@ import {
 } from './custom-effects.mjs';
 import {
   allPaths, appendBundleContents, decodeRecord, finishIndex, isLoose, loadIndex, locateAssets,
-  lookupPackedBundle, markChangedFactory, monsterSharedEffects, readIndexedAsset, storedDigest,
+  lookupPackedBundle, markChangedFactory, monsterSharedEffects, storedDigest,
   verifyDirectory, verifyPayloadDigest, visitPartialAssets, withArchive,
 } from './archive.mjs';
 
@@ -15,9 +15,10 @@ function effectPaths(index) {
   return allPaths(index).filter(path => effectCategory(path)).sort();
 }
 
-export function planEffects(path, { prepareChanges = false, optimizeEffects = false, customEffects = null } = {}) {
+export function planEffects(path, { prepareChanges = false, optimizeEffects = false, customEffects = null, verifyPayload = true } = {}) {
+  const checkPayload = prepareChanges ? true : verifyPayload;
   return withArchive(path, revision => {
-    const index = loadIndex();
+    const index = loadIndex({ verifyPayload: checkPayload });
     const digest = storedDigest(index.indexRecord).toString('hex');
     const rootDigest = isLoose() ? digest : storedDigest(index.root).toString('hex');
     const { changedChunks, markChanged } = markChangedFactory(index);
@@ -33,7 +34,7 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
 
     if (optimizeEffects) {
       const candidates = effectPaths(index);
-      const shared = monsterSharedEffects(index, candidates);
+      const shared = monsterSharedEffects(index, candidates, { verifyPayload: checkPayload });
       effects.sharedWithMonsters = [...shared].sort();
       const locations = locateAssets(index, candidates.filter(item => !shared.has(item)), false);
       const effectGroups = new Map();
@@ -49,7 +50,7 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
           verifyDirectory(directory);
           checkedDirectories.add(directory.offset);
         }
-        verifyPayloadDigest(record);
+        if (checkPayload) verifyPayloadDigest(record);
         const payload = decodeRecord(record);
         if (payload.length !== bundle.size) throw new Error(`Wrong bundle payload size for ${bundle.name}`);
 
@@ -106,7 +107,7 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
       const paths = new Set(allPaths(index).filter(item => /\.(?:pet|ao|env|mat|hlsl|ffx|trl)$/.test(item)));
       const selected = new Set(customEffects);
       const context = collectCustomEffects(paths, selected,
-        (wanted, visit) => { if (wanted.length) visitPartialAssets(index, wanted, visit); });
+        (wanted, visit) => { if (wanted.length) visitPartialAssets(index, wanted, visit, false, { verifyPayload: checkPayload }); });
       const protectedCandidates = [...context.assets.keys()].filter(item => item.endsWith('.pet') &&
         ((selected.has('skills') && isPlayerSkill(item)) ||
          (selected.has('basic') && effectCategory(item)) ||
@@ -125,7 +126,7 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
         }
       }
       context.shared = protectedCandidates.length
-        ? monsterSharedEffects(index, [...new Set(protectedCandidates)])
+        ? monsterSharedEffects(index, [...new Set(protectedCandidates)], { verifyPayload: checkPayload })
         : new Set();
 
       const modified = new Map();
@@ -158,7 +159,6 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
             verifyDirectory(directory);
             checkedDirectories.add(directory.offset);
           }
-          verifyPayloadDigest(record);
           const originalSize = existing ? existing.originalSize : bundle.size;
           let appendAt = existing ? existing.appendAt : bundle.size;
           const additions = existing ? existing.additions : [];
@@ -199,16 +199,20 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
   });
 }
 
-export function verifyEffectContents(path, expected) {
+export function verifyEffectContents(path, expected, { verifyPayload = true } = {}) {
   if (!expected || expected.size === 0) return;
   withArchive(path, () => {
-    const index = loadIndex();
-    const cache = new Map();
-    for (const [assetPath, cursor] of locateAssets(index, [...expected.keys()])) {
-      const data = readIndexedAsset(index, cursor, cache);
-      if (createHash('sha256').update(data).digest('hex') !== expected.get(assetPath)) {
+    const index = loadIndex({ verifyPayload });
+    const remaining = new Map(expected);
+    visitPartialAssets(index, [...expected.keys()], (assetPath, data) => {
+      const digest = remaining.get(assetPath);
+      if (digest === undefined || createHash('sha256').update(data).digest('hex') !== digest) {
         throw new Error(`特效資源讀回驗證失敗 ${assetPath}`);
       }
+      remaining.delete(assetPath);
+    }, true, { verifyPayload });
+    if (remaining.size > 0) {
+      throw new Error(`特效資源讀回驗證遺漏 ${[...remaining.keys()].slice(0, 5).join(', ')}`);
     }
   });
 }

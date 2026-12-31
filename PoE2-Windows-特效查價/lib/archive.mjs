@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import {
-  closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeSync,
+  closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync,
 } from 'node:fs';
 import { decompressUnsafe } from './ooz-wasm/index.js';
 import { openLooseStorage } from './loose.mjs';
@@ -12,6 +12,8 @@ const indexFile = '_.index.bin';
 
 let pack;
 let packLength;
+let packVersion;
+let verifiedRecords;
 let loose;
 
 export function withArchive(path, inspect) {
@@ -33,6 +35,7 @@ export function withArchive(path, inspect) {
     }
     pack = handle;
     packLength = Number(revision.size);
+    verifiedRecords = new Set();
     try {
       return inspect(revision);
     } catch (error) {
@@ -45,6 +48,8 @@ export function withArchive(path, inspect) {
     closeSync(handle);
     pack = undefined;
     packLength = undefined;
+    packVersion = undefined;
+    verifiedRecords = undefined;
   }
 }
 
@@ -67,10 +72,20 @@ function readRecord(offset) {
   if (!['PDIR', 'FILE'].includes(kind) || nameLength < 1 || nameLength > 1000) {
     throw new Error(`Invalid GGPK record at offset ${offset}`);
   }
+  if (packVersion !== 3 && packVersion !== 4) {
+    throw new Error('GGPK version is not initialized');
+  }
+  const charSize = packVersion === 3 ? 2 : 4;
   const nameStart = offset + (kind === 'PDIR' ? 48 : 44);
-  const nameBytes = readPack(nameLength * 4, nameStart);
-  if (nameBytes.readUInt32LE(nameBytes.length - 4) !== 0) throw new Error('Unterminated GGPK record name');
-  const name = String.fromCodePoint(...Array.from({ length: nameLength - 1 }, (_, index) => nameBytes.readUInt32LE(index * 4)));
+  const nameBytes = readPack(nameLength * charSize, nameStart);
+  let name;
+  if (charSize === 2) {
+    if (nameBytes.readUInt16LE(nameBytes.length - 2) !== 0) throw new Error('Unterminated GGPK record name');
+    name = nameBytes.subarray(0, nameBytes.length - 2).toString('utf16le');
+  } else {
+    if (nameBytes.readUInt32LE(nameBytes.length - 4) !== 0) throw new Error('Unterminated GGPK record name');
+    name = String.fromCodePoint(...Array.from({ length: nameLength - 1 }, (_, index) => nameBytes.readUInt32LE(index * 4)));
+  }
   const dataOffset = nameStart + nameBytes.length;
   const dataEnd = offset + header.readUInt32LE(0);
   const childCount = kind === 'PDIR' ? header.readUInt32LE(12) : 0;
@@ -153,24 +168,26 @@ export function readIndex(data) {
   return { bundles, files, directories, paths };
 }
 
-function indexedRoot() {
+function indexedRoot({ verifyPayload = true } = {}) {
   const header = readPack(28, 0);
-  if (header.toString('ascii', 4, 8) !== 'GGPK' || header.readUInt32LE(8) !== 4) {
-    throw new Error('Expected GGPK v4');
+  const version = header.readUInt32LE(8);
+  if (header.toString('ascii', 4, 8) !== 'GGPK' || (version !== 3 && version !== 4)) {
+    throw new Error(`Expected GGPK v3 or v4 (got v${version})`);
   }
+  packVersion = version;
   const root = readRecord(Number(header.readBigUInt64LE(12)));
   const bundleFolder = findChild(root, 'Bundles2');
   const indexRecord = findChild(bundleFolder, indexFile);
   if (indexRecord.kind !== 'FILE') throw new Error('Expected a GGPK bundle index record');
   verifyDirectory(root);
   verifyDirectory(bundleFolder);
-  verifyPayloadDigest(indexRecord);
+  if (verifyPayload) verifyPayloadDigest(indexRecord);
   return { root, bundleFolder, indexRecord };
 }
 
-export function loadIndex() {
+export function loadIndex({ verifyPayload = true } = {}) {
   if (loose) return loose.loadIndex();
-  const records = indexedRoot();
+  const records = indexedRoot({ verifyPayload });
   const raw = decodeRecord(records.indexRecord);
   return { ...records, raw, ...readIndex(raw) };
 }
@@ -322,17 +339,27 @@ export function verifyDirectory(directory) {
   }
 }
 
-export function verifyPayloadDigest(record) {
-  if (loose) return loose.checkHeader(record);
+export function actualPayloadDigest(record) {
+  if (loose) return loose.digest(record);
   const digest = createHash('sha256');
   for (let offset = 0; offset < record.dataLength; offset += 1024 * 1024) {
     digest.update(readPack(Math.min(record.dataLength - offset, 1024 * 1024), record.dataOffset + offset));
   }
-  if (!digest.digest().equals(storedDigest(record))) throw new Error(`Bad payload SHA-256 for ${record.name}`);
+  return digest.digest();
+}
+
+export function verifyPayloadDigest(record) {
+  if (loose) return loose.checkHeader(record);
+  if (verifiedRecords?.has(record.offset)) return;
+  if (!actualPayloadDigest(record).equals(storedDigest(record))) {
+    throw new Error(`Bad payload SHA-256 for ${record.name}`);
+  }
+  verifiedRecords?.add(record.offset);
 }
 
 export function appendBundleContents(record, originalSize, additions) {
   if (loose) {
+    loose.checkHeader(record);
     const size = additions.reduce((sum, part) => sum + part.length, originalSize);
     return { size, segments: additions };
   }
@@ -345,7 +372,7 @@ export function appendBundleContents(record, originalSize, additions) {
       12 + header.readUInt32LE(8) !== originalPayloadOffset) {
     throw new Error(`Invalid source bundle ${record.name}`);
   }
-  const hash = createHash('sha256').update(header).update(table);
+  const hash = verifiedRecords?.has(record.offset) ? null : createHash('sha256').update(header).update(table);
   const blocks = [];
   let offset = record.dataOffset + originalPayloadOffset;
   let tail = Buffer.alloc(0);
@@ -354,14 +381,17 @@ export function appendBundleContents(record, originalSize, additions) {
     const block = readPack(table.readUInt32LE(chunk * 4), offset);
     const chunkLength = Math.min(chunkSize, originalSize - chunk * chunkSize);
     codec ??= block[1] & 0x7f;
-    hash.update(block);
+    hash?.update(block);
     if (chunkLength === chunkSize) blocks.push(block);
     else tail = Buffer.from(decompressUnsafe(block, chunkLength));
     offset += block.length;
   }
-  if (offset !== record.dataOffset + record.dataLength || !hash.digest().equals(storedDigest(record)) || codec === null) {
+  if (offset !== record.dataOffset + record.dataLength ||
+      (hash && !hash.digest().equals(storedDigest(record))) ||
+      codec === null) {
     throw new Error(`Unverified source bundle ${record.name}`);
   }
+  if (hash) verifiedRecords?.add(record.offset);
 
   const added = Buffer.concat([tail, ...additions]);
   for (let start = 0; start < added.length; start += chunkSize) {
@@ -415,8 +445,8 @@ export function allPaths(index) {
   return paths;
 }
 
-export function visitPartialAssets(index, paths, visit) {
-  const locations = locateAssets(index, paths, false);
+export function visitPartialAssets(index, paths, visit, required = false, { verifyPayload = true } = {}) {
+  const locations = locateAssets(index, paths, required);
   const groups = new Map();
   for (const [path, cursor] of locations) {
     const number = index.files.readUInt32LE(cursor + 8);
@@ -425,7 +455,8 @@ export function visitPartialAssets(index, paths, visit) {
   }
   for (const [number, items] of groups) {
     const { bundle, record } = lookupPackedBundle(index, number);
-    verifyPayloadDigest(record);
+    if (verifyPayload) verifyPayloadDigest(record);
+    else if (loose) loose.checkHeader(record);
     const header = readPack(60, record.dataOffset);
     const fullSize = header.readUInt32LE(0);
     const count = header.readUInt32LE(36);
@@ -438,8 +469,10 @@ export function visitPartialAssets(index, paths, visit) {
     const offsets = [];
     let offset = 60 + count * 4;
     for (let i = 0; i < count; i++) {
+      const packedChunkSize = table.readUInt32LE(i * 4);
+      if (packedChunkSize < 2) throw new Error(`Invalid compressed chunk size for ${bundle.name}`);
       offsets.push(offset);
-      offset += table.readUInt32LE(i * 4);
+      offset += packedChunkSize;
     }
     if (offset !== record.dataLength) throw new Error(`Invalid bundle size for ${bundle.name}`);
     const cache = new Map();
@@ -467,7 +500,7 @@ export function visitPartialAssets(index, paths, visit) {
   }
 }
 
-export function monsterSharedEffects(index, candidates) {
+export function monsterSharedEffects(index, candidates, { verifyPayload = true } = {}) {
   const wanted = new Set(candidates);
   const shared = new Set();
   const seen = new Set();
@@ -494,7 +527,7 @@ export function monsterSharedEffects(index, candidates) {
           next.push(ref);
         }
       }
-    });
+    }, false, { verifyPayload });
     queue = next;
   }
   return shared;
@@ -504,34 +537,47 @@ export function isLoose() {
   return Boolean(loose);
 }
 
-export function fingerprintArchive(path) {
+export function fingerprintArchive(path, { verifyPayload = true } = {}) {
   return withArchive(path, revision => {
-    const { root, indexRecord } = indexedRoot();
+    const { root, indexRecord } = indexedRoot({ verifyPayload: false });
+    const actual = actualPayloadDigest(indexRecord);
+    const stored = storedDigest(indexRecord);
+    if (verifyPayload && !actual.equals(stored)) {
+      throw new Error(`Bad payload SHA-256 for ${indexRecord.name}`);
+    }
     return {
       revision,
-      digest: storedDigest(indexRecord).toString('hex'),
+      digest: actual.toString('hex'),
+      storedDigest: stored.toString('hex'),
       rootDigest: storedDigest(root).toString('hex'),
+      indexOffset: indexRecord.offset,
     };
   });
 }
 
-export function writeStagedRecords(path, source, changes) {
-  withArchive(path, staged => {
+export function writeStagedRecords(path, source, changes, { beforeWrite, onDirty, preserveDigests = false } = {}) {
+  return withArchive(path, staged => {
     if (staged.size !== source.revision.size) {
-      throw new Error('找不到獨立的 GGPK 工作副本');
+      throw new Error('目標 GGPK 檔案大小已變動');
     }
     const original = indexedRoot();
-    if (storedDigest(original.indexRecord).toString('hex') !== source.digest ||
-        storedDigest(original.root).toString('hex') !== source.rootDigest) {
-      throw new Error('工作副本的索引或資料樹與更新後的 GGPK 不符');
+    const originalStored = storedDigest(original.indexRecord).toString('hex');
+    const originalRoot = storedDigest(original.root).toString('hex');
+    if (originalStored !== source.digest ||
+        (source.storedDigest !== undefined && originalStored !== source.storedDigest) ||
+        originalRoot !== source.rootDigest ||
+        (source.indexOffset !== undefined && original.indexRecord.offset !== source.indexOffset)) {
+      throw new Error('目標 GGPK 的索引或資料樹與分析時不符');
     }
 
+    const actualDigests = new Map();
     const updatedDigests = new Map();
     const directories = new Map();
     const fileUpdates = [];
+    let patchedIndexOffset = original.indexRecord.offset;
     let end = Number(staged.size);
     for (const { record, parents, segments } of changes) {
-      if (record.kind !== 'FILE' || record.linkOffset === undefined || updatedDigests.has(record.offset)) {
+      if (record.kind !== 'FILE' || record.linkOffset === undefined || actualDigests.has(record.offset)) {
         throw new Error(`Invalid record replacement for ${record.name}`);
       }
       const hash = createHash('sha256');
@@ -540,9 +586,16 @@ export function writeStagedRecords(path, source, changes) {
       const prefix = readPack(record.dataOffset - record.offset, record.offset);
       const originalRecordLength = prefix.readUInt32LE(0);
       const newRecordLength = prefix.length + segments.reduce((sum, segment) => sum + segment.length, 0);
+      if (newRecordLength > 0xffffffff) {
+        throw new Error(`GGPK record too large for ${record.name}`);
+      }
       prefix.writeUInt32LE(newRecordLength, 0);
-      checksum.copy(prefix, 12);
-      updatedDigests.set(record.offset, checksum);
+      actualDigests.set(record.offset, checksum);
+      if (!preserveDigests) {
+        checksum.copy(prefix, 12);
+        updatedDigests.set(record.offset, checksum);
+      }
+      if (record.offset === original.indexRecord.offset) patchedIndexOffset = end;
       parents.forEach((directory, depth) => directories.set(directory.offset, { directory, depth }));
       fileUpdates.push({ record, prefix, segments, newOffset: end, originalRecordLength });
       end += newRecordLength;
@@ -551,8 +604,55 @@ export function writeStagedRecords(path, source, changes) {
     const directoryUpdates = [...directories.values()].sort((a, b) => b.depth - a.depth);
     for (const { directory } of directoryUpdates) {
       verifyDirectory(directory);
-      updatedDigests.set(directory.offset, directoryDigest(directory, updatedDigests));
+      if (!preserveDigests) {
+        updatedDigests.set(directory.offset, directoryDigest(directory, updatedDigests));
+      }
     }
+
+    const originalFreeHead = readPack(8, 20).readBigUInt64LE(0);
+    const undoPatches = [];
+    const saveRegion = (offset, length) => {
+      undoPatches.push({ offset, data: readPack(length, offset).toString('base64') });
+    };
+    saveRegion(20, 8);
+    for (const { record } of fileUpdates) {
+      saveRegion(record.linkOffset, 8);
+      saveRegion(record.offset, 16);
+    }
+    if (!preserveDigests) {
+      for (const { directory } of directoryUpdates) {
+        saveRegion(directory.offset + 16, 32);
+      }
+    }
+    const ranges = undoPatches
+      .map(entry => ({ start: entry.offset, end: entry.offset + Buffer.from(entry.data, 'base64').length }))
+      .sort((a, b) => a.start - b.start);
+    for (let i = 1; i < ranges.length; i++) {
+      if (ranges[i].start < ranges[i - 1].end) {
+        throw new Error('GGPK metadata update regions overlap');
+      }
+    }
+
+    const patchedActualDigest = actualDigests.get(original.indexRecord.offset)?.toString('hex') ?? source.digest;
+    const sourceStoredDigest = source.storedDigest ?? source.digest;
+    const undo = {
+      format: 'ggpk-undo-1',
+      originalSize: Number(staged.size),
+      patchedSize: end,
+      originalDigest: source.digest,
+      originalStoredDigest: sourceStoredDigest,
+      originalRootDigest: source.rootDigest,
+      originalIndexOffset: source.indexOffset ?? original.indexRecord.offset,
+      patchedDigest: patchedActualDigest,
+      patchedStoredDigest: preserveDigests ? sourceStoredDigest : patchedActualDigest,
+      patchedRootDigest: preserveDigests
+        ? source.rootDigest
+        : (updatedDigests.get(original.root.offset)?.toString('hex') ?? source.rootDigest),
+      patchedIndexOffset,
+      patches: undoPatches,
+    };
+
+    beforeWrite?.(undo);
 
     const writer = openSync(path, constants.O_RDWR);
     function write(bytes, at) {
@@ -560,7 +660,8 @@ export function writeStagedRecords(path, source, changes) {
     }
     try {
       const current = fstatSync(writer, { bigint: true });
-      if (current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('工作副本已變動');
+      if (current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('GGPK 檔案已變動');
+      onDirty?.();
       for (const { newOffset, prefix, segments } of fileUpdates) {
         let position = newOffset;
         for (const segment of [prefix, ...segments]) {
@@ -574,8 +675,10 @@ export function writeStagedRecords(path, source, changes) {
         pointer.writeBigUInt64LE(BigInt(newOffset));
         write(pointer, record.linkOffset);
       }
-      for (const { directory } of directoryUpdates) write(updatedDigests.get(directory.offset), directory.offset + 16);
-      let freeHead = readPack(8, 20).readBigUInt64LE(0);
+      if (!preserveDigests) {
+        for (const { directory } of directoryUpdates) write(updatedDigests.get(directory.offset), directory.offset + 16);
+      }
+      let freeHead = originalFreeHead;
       for (const { record, originalRecordLength } of fileUpdates) {
         const free = Buffer.alloc(16);
         free.writeUInt32LE(originalRecordLength, 0);
@@ -590,7 +693,49 @@ export function writeStagedRecords(path, source, changes) {
     } finally {
       closeSync(writer);
     }
+    return undo;
   });
+}
+
+export function restoreArchiveUndo(path, undo) {
+  if (!undo || undo.format !== 'ggpk-undo-1' || !Number.isSafeInteger(undo.originalSize) || !Array.isArray(undo.patches)) {
+    throw new Error('無效的 GGPK 還原紀錄');
+  }
+  const patches = undo.patches.map(entry => {
+    const bytes = Buffer.from(entry.data, 'base64');
+    if (!Number.isSafeInteger(entry.offset) || entry.offset < 0 || entry.offset + bytes.length > undo.originalSize) {
+      throw new Error(`還原紀錄偏移異常：${entry.offset}`);
+    }
+    return { offset: entry.offset, bytes };
+  });
+  const writer = openSync(path, constants.O_RDWR);
+  try {
+    const current = fstatSync(writer, { bigint: true });
+    if (current.size < BigInt(undo.originalSize)) {
+      throw new Error('目前 GGPK 檔案大小小於原始紀錄，無法還原');
+    }
+    for (const { offset, bytes } of patches) {
+      if (writeSync(writer, bytes, 0, bytes.length, offset) !== bytes.length) {
+        throw new Error(`Short GGPK restore write at ${offset}`);
+      }
+    }
+    fsyncSync(writer);
+    if (current.size > BigInt(undo.originalSize)) {
+      ftruncateSync(writer, undo.originalSize);
+      fsyncSync(writer);
+    }
+  } finally {
+    closeSync(writer);
+  }
+  const verified = fingerprintArchive(path, { verifyPayload: true });
+  if (Number(verified.revision.size) !== undo.originalSize ||
+      verified.digest !== undo.originalDigest ||
+      verified.storedDigest !== undo.originalDigest ||
+      verified.rootDigest !== undo.originalRootDigest ||
+      (undo.originalIndexOffset !== undefined && verified.indexOffset !== undo.originalIndexOffset)) {
+    throw new Error('還原後 GGPK 校驗與原始紀錄不符，請用官方啟動器修復遊戲檔');
+  }
+  return verified;
 }
 
 export function markChangedFactory(index) {
