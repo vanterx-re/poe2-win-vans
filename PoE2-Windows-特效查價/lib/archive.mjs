@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import {
-  closeSync, constants, fstatSync, fsyncSync, openSync, readSync, writeSync,
+  closeSync, constants, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, writeSync,
 } from 'node:fs';
 import { decompressUnsafe } from './ooz-wasm/index.js';
 import { openLooseStorage } from './loose.mjs';
@@ -12,6 +12,7 @@ const indexFile = '_.index.bin';
 
 let pack;
 let packLength;
+let packVersion;
 let loose;
 
 export function withArchive(path, inspect) {
@@ -45,6 +46,7 @@ export function withArchive(path, inspect) {
     closeSync(handle);
     pack = undefined;
     packLength = undefined;
+    packVersion = undefined;
   }
 }
 
@@ -67,10 +69,20 @@ function readRecord(offset) {
   if (!['PDIR', 'FILE'].includes(kind) || nameLength < 1 || nameLength > 1000) {
     throw new Error(`Invalid GGPK record at offset ${offset}`);
   }
+  if (packVersion !== 3 && packVersion !== 4) {
+    throw new Error('GGPK version is not initialized');
+  }
+  const charSize = packVersion === 3 ? 2 : 4;
   const nameStart = offset + (kind === 'PDIR' ? 48 : 44);
-  const nameBytes = readPack(nameLength * 4, nameStart);
-  if (nameBytes.readUInt32LE(nameBytes.length - 4) !== 0) throw new Error('Unterminated GGPK record name');
-  const name = String.fromCodePoint(...Array.from({ length: nameLength - 1 }, (_, index) => nameBytes.readUInt32LE(index * 4)));
+  const nameBytes = readPack(nameLength * charSize, nameStart);
+  let name;
+  if (charSize === 2) {
+    if (nameBytes.readUInt16LE(nameBytes.length - 2) !== 0) throw new Error('Unterminated GGPK record name');
+    name = nameBytes.subarray(0, nameBytes.length - 2).toString('utf16le');
+  } else {
+    if (nameBytes.readUInt32LE(nameBytes.length - 4) !== 0) throw new Error('Unterminated GGPK record name');
+    name = String.fromCodePoint(...Array.from({ length: nameLength - 1 }, (_, index) => nameBytes.readUInt32LE(index * 4)));
+  }
   const dataOffset = nameStart + nameBytes.length;
   const dataEnd = offset + header.readUInt32LE(0);
   const childCount = kind === 'PDIR' ? header.readUInt32LE(12) : 0;
@@ -155,9 +167,11 @@ export function readIndex(data) {
 
 function indexedRoot() {
   const header = readPack(28, 0);
-  if (header.toString('ascii', 4, 8) !== 'GGPK' || header.readUInt32LE(8) !== 4) {
-    throw new Error('Expected GGPK v4');
+  const version = header.readUInt32LE(8);
+  if (header.toString('ascii', 4, 8) !== 'GGPK' || (version !== 3 && version !== 4)) {
+    throw new Error(`Expected GGPK v3 or v4 (got v${version})`);
   }
+  packVersion = version;
   const root = readRecord(Number(header.readBigUInt64LE(12)));
   const bundleFolder = findChild(root, 'Bundles2');
   const indexRecord = findChild(bundleFolder, indexFile);
@@ -515,15 +529,15 @@ export function fingerprintArchive(path) {
   });
 }
 
-export function writeStagedRecords(path, source, changes) {
-  withArchive(path, staged => {
+export function writeStagedRecords(path, source, changes, { beforeWrite, onDirty } = {}) {
+  return withArchive(path, staged => {
     if (staged.size !== source.revision.size) {
-      throw new Error('找不到獨立的 GGPK 工作副本');
+      throw new Error('目標 GGPK 檔案大小已變動');
     }
     const original = indexedRoot();
     if (storedDigest(original.indexRecord).toString('hex') !== source.digest ||
         storedDigest(original.root).toString('hex') !== source.rootDigest) {
-      throw new Error('工作副本的索引或資料樹與更新後的 GGPK 不符');
+      throw new Error('目標 GGPK 的索引或資料樹與分析時不符');
     }
 
     const updatedDigests = new Map();
@@ -540,6 +554,9 @@ export function writeStagedRecords(path, source, changes) {
       const prefix = readPack(record.dataOffset - record.offset, record.offset);
       const originalRecordLength = prefix.readUInt32LE(0);
       const newRecordLength = prefix.length + segments.reduce((sum, segment) => sum + segment.length, 0);
+      if (newRecordLength > 0xffffffff) {
+        throw new Error(`GGPK record too large for ${record.name}`);
+      }
       prefix.writeUInt32LE(newRecordLength, 0);
       checksum.copy(prefix, 12);
       updatedDigests.set(record.offset, checksum);
@@ -554,13 +571,49 @@ export function writeStagedRecords(path, source, changes) {
       updatedDigests.set(directory.offset, directoryDigest(directory, updatedDigests));
     }
 
+    const originalFreeHead = readPack(8, 20).readBigUInt64LE(0);
+    const undoPatches = [];
+    const saveRegion = (offset, length) => {
+      undoPatches.push({ offset, data: readPack(length, offset).toString('base64') });
+    };
+    saveRegion(20, 8);
+    for (const { record } of fileUpdates) {
+      saveRegion(record.linkOffset, 8);
+      saveRegion(record.offset, 16);
+    }
+    for (const { directory } of directoryUpdates) {
+      saveRegion(directory.offset + 16, 32);
+    }
+    const ranges = undoPatches
+      .map(entry => ({ start: entry.offset, end: entry.offset + Buffer.from(entry.data, 'base64').length }))
+      .sort((a, b) => a.start - b.start);
+    for (let i = 1; i < ranges.length; i++) {
+      if (ranges[i].start < ranges[i - 1].end) {
+        throw new Error('GGPK metadata update regions overlap');
+      }
+    }
+
+    const undo = {
+      format: 'ggpk-undo-1',
+      originalSize: Number(staged.size),
+      patchedSize: end,
+      originalDigest: source.digest,
+      originalRootDigest: source.rootDigest,
+      patchedDigest: updatedDigests.get(original.indexRecord.offset)?.toString('hex') ?? source.digest,
+      patchedRootDigest: updatedDigests.get(original.root.offset)?.toString('hex') ?? source.rootDigest,
+      patches: undoPatches,
+    };
+
+    beforeWrite?.(undo);
+
     const writer = openSync(path, constants.O_RDWR);
     function write(bytes, at) {
       if (writeSync(writer, bytes, 0, bytes.length, at) !== bytes.length) throw new Error(`Short GGPK write at ${at}`);
     }
     try {
       const current = fstatSync(writer, { bigint: true });
-      if (current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('工作副本已變動');
+      if (current.size !== staged.size || current.mtimeNs !== staged.mtimeNs) throw new Error('GGPK 檔案已變動');
+      onDirty?.();
       for (const { newOffset, prefix, segments } of fileUpdates) {
         let position = newOffset;
         for (const segment of [prefix, ...segments]) {
@@ -575,7 +628,7 @@ export function writeStagedRecords(path, source, changes) {
         write(pointer, record.linkOffset);
       }
       for (const { directory } of directoryUpdates) write(updatedDigests.get(directory.offset), directory.offset + 16);
-      let freeHead = readPack(8, 20).readBigUInt64LE(0);
+      let freeHead = originalFreeHead;
       for (const { record, originalRecordLength } of fileUpdates) {
         const free = Buffer.alloc(16);
         free.writeUInt32LE(originalRecordLength, 0);
@@ -590,7 +643,47 @@ export function writeStagedRecords(path, source, changes) {
     } finally {
       closeSync(writer);
     }
+    return undo;
   });
+}
+
+export function restoreArchiveUndo(path, undo) {
+  if (!undo || undo.format !== 'ggpk-undo-1' || !Number.isSafeInteger(undo.originalSize) || !Array.isArray(undo.patches)) {
+    throw new Error('無效的 GGPK 還原紀錄');
+  }
+  const patches = undo.patches.map(entry => {
+    const bytes = Buffer.from(entry.data, 'base64');
+    if (!Number.isSafeInteger(entry.offset) || entry.offset < 0 || entry.offset + bytes.length > undo.originalSize) {
+      throw new Error(`還原紀錄偏移異常：${entry.offset}`);
+    }
+    return { offset: entry.offset, bytes };
+  });
+  const writer = openSync(path, constants.O_RDWR);
+  try {
+    const current = fstatSync(writer, { bigint: true });
+    if (current.size < BigInt(undo.originalSize)) {
+      throw new Error('目前 GGPK 檔案大小小於原始紀錄，無法還原');
+    }
+    for (const { offset, bytes } of patches) {
+      if (writeSync(writer, bytes, 0, bytes.length, offset) !== bytes.length) {
+        throw new Error(`Short GGPK restore write at ${offset}`);
+      }
+    }
+    fsyncSync(writer);
+    if (current.size > BigInt(undo.originalSize)) {
+      ftruncateSync(writer, undo.originalSize);
+      fsyncSync(writer);
+    }
+  } finally {
+    closeSync(writer);
+  }
+  const verified = fingerprintArchive(path);
+  if (Number(verified.revision.size) !== undo.originalSize ||
+      verified.digest !== undo.originalDigest ||
+      verified.rootDigest !== undo.originalRootDigest) {
+    throw new Error('還原後 GGPK 校驗與原始紀錄不符，請用官方啟動器修復遊戲檔');
+  }
+  return verified;
 }
 
 export function markChangedFactory(index) {
