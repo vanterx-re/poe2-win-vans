@@ -863,14 +863,15 @@ sealed class LauncherForm : Form {
     dialog.AutoScroll = false;
 
     int margin = 28;
-    int dialogWidth = 920;
+    int dialogWidth = 1000;
     int columnGap = 28;
     int columnWidth = (dialogWidth - margin * 2 - columnGap) / 2;
     int textInset = 32;
     int textWidth = columnWidth - textInset;
     Font optionTitleFont = fonts.Ui(11, FontStyle.Bold);
-    Font optionDetailFont = fonts.Ui(10, FontStyle.Bold);
-    Font noteFont = fonts.Ui(10, FontStyle.Bold);
+    Font optionDetailFont = fonts.Ui(11, FontStyle.Regular);
+    Font noteFont = fonts.Ui(10, FontStyle.Regular);
+    Color detailInk = Color.FromArgb(0x4d, 0x64, 0x5c);
     int titleLine = 24;
     int detailGap = 3;
     int rowGap = 14;
@@ -963,7 +964,7 @@ sealed class LauncherForm : Form {
       Label detail = new Label();
       detail.Text = optionDetails[index];
       detail.Font = optionDetailFont;
-      detail.ForeColor = inkSoft;
+      detail.ForeColor = detailInk;
       detail.BackColor = Color.Transparent;
       detail.Left = left + textInset; detail.Top = top + titleLine + detailGap; detail.Width = textWidth; detail.Height = detailHeights[index];
       detail.AutoSize = false;
@@ -1010,7 +1011,7 @@ sealed class LauncherForm : Form {
     Label skillNote = new Label();
     skillNote.Text = "精簡技能粒子時，會保留主要技能形狀、範圍提示，以及怪物共用的技能特效。";
     skillNote.Font = noteFont;
-    skillNote.ForeColor = inkSoft;
+    skillNote.ForeColor = detailInk;
     skillNote.BackColor = Color.Transparent;
     skillNote.AutoSize = false;
     skillNote.Left = margin; skillNote.Top = noteTop; skillNote.Width = noteWidth;
@@ -1020,7 +1021,7 @@ sealed class LauncherForm : Form {
     Label applyNote = new Label();
     applyNote.Text = "套用時會從原始遊戲檔重新建立所選設定。要恢復全部原始畫面，可使用「還原原版（更新遊戲用）」。";
     applyNote.Font = noteFont;
-    applyNote.ForeColor = inkSoft;
+    applyNote.ForeColor = detailInk;
     applyNote.BackColor = Color.Transparent;
     applyNote.AutoSize = false;
     applyNote.Left = margin; applyNote.Top = skillNote.Top + skillNote.Height + 6; applyNote.Width = noteWidth;
