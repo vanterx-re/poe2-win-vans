@@ -17,6 +17,14 @@ static class OverlayApp {
   static OverlayForm current;
 
   public static void Run(string root) {
+    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+    Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs e) {
+      try {
+        string detail = e.Exception.Message;
+        if (!string.IsNullOrEmpty(e.Exception.StackTrace)) detail = detail + "\r\n" + e.Exception.StackTrace;
+        File.WriteAllText(Path.Combine(root, "overlay-error.log"), detail + "\r\n", new UTF8Encoding(true));
+      } catch {}
+    };
     current = new OverlayForm(root);
     current.ShowInTaskbar = false;
     current.Visible = false;
@@ -542,6 +550,7 @@ sealed class OverlayForm : Form {
       y += 40;
     }
     Height = Math.Max(120, y + 8);
+    if (Visible) PlaceForm();
     Invalidate();
   }
 

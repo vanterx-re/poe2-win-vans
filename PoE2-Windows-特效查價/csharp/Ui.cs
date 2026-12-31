@@ -352,6 +352,7 @@ class PoeWheelFilter : IMessageFilter {
 
 sealed class UiFonts : IDisposable {
   readonly string root;
+  readonly System.Collections.Generic.Dictionary<string, Font> cache = new System.Collections.Generic.Dictionary<string, Font>();
   PrivateFontCollection interFonts;
   FontFamily interFamily;
   FontFamily interMediumFamily;
@@ -361,10 +362,28 @@ sealed class UiFonts : IDisposable {
   }
 
   public void Dispose() {
+    foreach (Font font in cache.Values) {
+      try { font.Dispose(); } catch {}
+    }
+    cache.Clear();
     if (interFonts != null) {
       try { interFonts.Dispose(); } catch {}
       interFonts = null;
     }
+    interFamily = null;
+    interMediumFamily = null;
+  }
+
+  Font Remember(string key, Font font) {
+    Font existing;
+    if (cache.TryGetValue(key, out existing)) {
+      if (!object.ReferenceEquals(existing, font)) {
+        try { font.Dispose(); } catch {}
+      }
+      return existing;
+    }
+    cache[key] = font;
+    return font;
   }
 
   void InitializeInter() {
@@ -397,11 +416,14 @@ sealed class UiFonts : IDisposable {
   }
 
   public Font Ui(float size, FontStyle style) {
+    string key = "ui:" + size.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + ((int)style).ToString();
+    Font cached;
+    if (cache.TryGetValue(key, out cached)) return cached;
     string[] names = new string[] { "Noto Serif TC", "Noto Serif TC Medium" };
     for (int i = 0; i < names.Length; i++) {
       try {
         Font font = new Font(names[i], size, style);
-        if (font.Name == names[i] || font.FontFamily.Name == names[i]) return font;
+        if (font.Name == names[i] || font.FontFamily.Name == names[i]) return Remember(key, font);
         font.Dispose();
       } catch {}
     }
@@ -409,10 +431,13 @@ sealed class UiFonts : IDisposable {
   }
 
   public Font Latin(float size, bool medium) {
+    string key = "latin:" + size.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + (medium ? "m" : "r");
+    Font cached;
+    if (cache.TryGetValue(key, out cached)) return cached;
     InitializeInter();
     FontFamily family = medium && interMediumFamily != null ? interMediumFamily : interFamily;
     if (family != null) {
-      try { return new Font(family, size, FontStyle.Regular, GraphicsUnit.Point); } catch {}
+      try { return Remember(key, new Font(family, size, FontStyle.Regular, GraphicsUnit.Point)); } catch {}
     }
     return Ui(size);
   }
@@ -424,11 +449,14 @@ sealed class UiFonts : IDisposable {
   }
 
   public Font Title(float size) {
+    string key = "title:" + size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    Font cached;
+    if (cache.TryGetValue(key, out cached)) return cached;
     string[] names = new string[] { "Noto Serif TC", "Noto Serif TC SemiBold" };
     for (int i = 0; i < names.Length; i++) {
       try {
         Font font = new Font(names[i], size, FontStyle.Bold);
-        if (font.Name.StartsWith("Noto Serif TC")) return font;
+        if (font.Name.StartsWith("Noto Serif TC")) return Remember(key, font);
         font.Dispose();
       } catch {}
     }
@@ -436,18 +464,24 @@ sealed class UiFonts : IDisposable {
   }
 
   public Font Button(float size) {
+    string key = "button:" + size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    Font cached;
+    if (cache.TryGetValue(key, out cached)) return cached;
     try {
       Font font = new Font("Noto Serif TC Medium", size, FontStyle.Regular);
-      if (font.Name == "Noto Serif TC Medium") return font;
+      if (font.Name == "Noto Serif TC Medium") return Remember(key, font);
       font.Dispose();
     } catch {}
     return Ui(size, FontStyle.Bold);
   }
 
   public Font TitleItalic(float size) {
+    string key = "italic:" + size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    Font cached;
+    if (cache.TryGetValue(key, out cached)) return cached;
     try {
       Font font = new Font("Noto Serif TC", size, FontStyle.Italic);
-      if (font.Name == "Noto Serif TC") return font;
+      if (font.Name == "Noto Serif TC") return Remember(key, font);
       font.Dispose();
     } catch {}
     return Title(size);
@@ -463,19 +497,8 @@ static class UiDispose {
     for (int i = 0; i < old.Length; i++) DisposeDetached(old[i], keepFonts);
   }
 
-  static bool Shared(Font font, Font[] keepFonts) {
-    if (font == null) return true;
-    if (keepFonts == null) return false;
-    for (int i = 0; i < keepFonts.Length; i++) {
-      if (object.ReferenceEquals(keepFonts[i], font)) return true;
-    }
-    return false;
-  }
-
   static void DisposeDetached(Control control, Font[] keepFonts) {
     if (control == null) return;
-    Font font = null;
-    try { font = control.Font; } catch {}
     Control[] children = new Control[0];
     try {
       children = new Control[control.Controls.Count];
@@ -483,8 +506,7 @@ static class UiDispose {
     } catch {}
     for (int i = 0; i < children.Length; i++) DisposeDetached(children[i], keepFonts);
     try { if (!control.IsDisposed) control.Dispose(); } catch {}
-    if (font != null && !Shared(font, keepFonts)) {
-      try { font.Dispose(); } catch {}
-    }
+    // Cached UI fonts stay alive until UiFonts.Dispose. Disposing a private Inter
+    // font makes the next TextBox measure fail with an invalid Font.Height.
   }
 }

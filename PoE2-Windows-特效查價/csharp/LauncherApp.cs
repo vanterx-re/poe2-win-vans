@@ -1099,9 +1099,6 @@ sealed class LauncherForm : Form {
 
     DialogResult result = dialog.ShowDialog(this);
     dialog.Dispose();
-    optionTitleFont.Dispose();
-    optionDetailFont.Dispose();
-    noteFont.Dispose();
     if (result == DialogResult.Yes) RunApply(new string[] { "--custom-effects", settings.custom, "--launch" });
   }
 
