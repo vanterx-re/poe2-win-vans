@@ -87,12 +87,12 @@ sealed class LauncherForm : PoeForm {
     "移除畫面邊緣的暗角，以及遮蔽地城視野的霧。"
   };
   readonly string[] customAdditionalIds = new string[] {
-    "cosmetics", "trails", "hits", "distortion", "league", "character", "moderate", "decals", "vegetation", "wind", "lights"
+    "cosmetics", "trails", "hits", "distortion", "league", "character", "moderate", "decals", "floors", "vegetation", "wind", "lights"
   };
   readonly string[] customAdditionalLabels = new string[] {
     "減少外觀特效", "減少技能拖尾與裝飾模型", "減少命中閃光與碎屑", "關閉畫面扭曲與模糊",
     "減少裂隙、深淵等玩法的環境裝飾", "減少角色增益與日常小效果", "溫和減少技能裝飾粒子",
-    "減少玩家技能的地面痕跡", "減少場景裝飾草地與小植物", "關閉玩家技能的風場效果",
+    "減少玩家技能的地面痕跡", "減少地面效果", "減少場景裝飾草地與小植物", "關閉玩家技能的風場效果",
     "減少場景裝飾火光的動態光源"
   };
   readonly string[] customAdditionalDetails = new string[] {
@@ -104,6 +104,7 @@ sealed class LauncherForm : PoeForm {
     "精簡增益、升級與水花效果，並關閉腳步粒子。",
     "適度減少煙霧、火花與碎屑，保留技能主體和範圍提示。",
     "減少燒焦、刮痕等裝飾痕跡，保留怪物的攻擊提示。",
+    "減少燃燒、冰緩等地面與火焰牆的多餘粒子，保留範圍提示。與技能粒子分開。",
     "隱藏部分不影響通行的草地、花朵與落葉。",
     "關閉玩家技能使周圍草地與裝飾物晃動的效果。",
     "移除小蠟燭的微弱光源，縮小火把、火盆等裝飾光源的範圍；保留角色與怪物攻擊的照明。"
@@ -111,7 +112,7 @@ sealed class LauncherForm : PoeForm {
   readonly string[] customPreset = new string[] {
     "delirium", "blood", "bloom", "environment", "darkness", "distortion", "league", "vegetation", "lights"
   };
-  const string customDefault = "delirium,blood,bloom,environment,darkness,skills";
+  const string customDefault = "delirium,blood,bloom,environment,darkness,distortion,league,vegetation,lights,floors,basic";
   const string updateRepo = "vanterx-re/poe2-win-vans";
   const string updateAsset = "PoE2-Windows-Effects.zip";
   const string updateFolder = "PoE2-Windows-特效查價";
@@ -1030,7 +1031,7 @@ sealed class LauncherForm : PoeForm {
     Color detailInk = Color.FromArgb(0x4d, 0x64, 0x5c);
     int titleLine = 24;
     int detailGap = 3;
-    int rowGap = 14;
+    int rowGap = 12;
 
     Label dialogTitle = new Label();
     dialogTitle.Text = "自訂特效優化";
@@ -1045,13 +1046,14 @@ sealed class LauncherForm : PoeForm {
     string[] allWithSkills = new string[allIds.Length + 1];
     Array.Copy(allIds, allWithSkills, allIds.Length);
     allWithSkills[allIds.Length] = "skills";
-    string[] suggested = new string[customPreset.Length + 1];
+    string[] suggested = new string[customPreset.Length + 2];
     Array.Copy(customPreset, suggested, customPreset.Length);
-    suggested[customPreset.Length] = "basic";
+    suggested[customPreset.Length] = "floors";
+    suggested[customPreset.Length + 1] = "basic";
 
     string[] presetTexts = new string[] { "全部優化", "建議優化", "只優化場景", "基本優化", "全部取消" };
     string[][] presetIds = new string[][] {
-      allWithSkills, suggested, customPreset, new string[] { "basic" }, new string[0]
+      allWithSkills, suggested, customPreset, new string[] { "basic", "floors" }, new string[0]
     };
     int px = margin;
     int presetWidth = 132;
@@ -1093,49 +1095,64 @@ sealed class LauncherForm : PoeForm {
       }
       customDetailHeights = detailHeights;
     }
-    int[] rowTops = new int[8];
+    List<int> leftIndices = new List<int>();
+    List<int> rightIndices = new List<int>();
+    int lightsIndex = -1;
+    for (int index = 0; index < optionIds.Length; index++) {
+      if (optionIds[index] == "lights") lightsIndex = index;
+      else if (index < 8) leftIndices.Add(index);
+      else rightIndices.Add(index);
+    }
+    if (lightsIndex >= 0) leftIndices.Add(lightsIndex);
+
+    int rowCount = Math.Max(leftIndices.Count, rightIndices.Count);
+    int[] rowTops = new int[rowCount];
     int rowTop = 126;
-    for (int row = 0; row < 8; row++) {
+    for (int row = 0; row < rowCount; row++) {
       rowTops[row] = rowTop;
-      int detailHeight = Math.Max(detailHeights[row], detailHeights[row + 8]);
+      int leftHeight = row < leftIndices.Count ? detailHeights[leftIndices[row]] : 0;
+      int rightHeight = row < rightIndices.Count ? detailHeights[rightIndices[row]] : 0;
+      int detailHeight = Math.Max(leftHeight, rightHeight);
       rowTop += titleLine + detailGap + detailHeight + rowGap;
     }
 
-    for (int index = 0; index < optionIds.Length; index++) {
-      int column = index < 8 ? 0 : 1;
-      int row = index < 8 ? index : index - 8;
+    List<int>[] columns = new List<int>[] { leftIndices, rightIndices };
+    for (int column = 0; column < columns.Length; column++) {
       int left = margin + (column * (columnWidth + columnGap));
-      int top = rowTops[row];
-      PoeCheck box = new PoeCheck();
-      box.Tag = optionIds[index];
-      box.Left = left; box.Top = top + 1; box.Width = 22; box.Height = 22;
-      box.BackColor = page;
-      box.OnFill = macBlue;
-      box.TickColor = Color.White;
-      box.Checked = Contains(saved, optionIds[index]);
-      Label optionTitle = new Label();
-      optionTitle.Text = optionLabels[index];
-      optionTitle.Font = optionTitleFont;
-      optionTitle.ForeColor = ink;
-      optionTitle.BackColor = page;
-      optionTitle.Left = left + textInset; optionTitle.Top = top; optionTitle.Width = textWidth; optionTitle.Height = titleLine;
-      optionTitle.AutoSize = false;
-      optionTitle.TextAlign = ContentAlignment.MiddleLeft;
-      Label detail = new Label();
-      detail.Text = optionDetails[index];
-      detail.Font = optionDetailFont;
-      detail.ForeColor = detailInk;
-      detail.BackColor = page;
-      detail.Left = left + textInset; detail.Top = top + titleLine + detailGap; detail.Width = textWidth; detail.Height = detailHeights[index];
-      detail.AutoSize = false;
-      PoeCheck boxRef = box;
-      optionTitle.Click += delegate { boxRef.Checked = !boxRef.Checked; };
-      detail.Click += delegate { boxRef.Checked = !boxRef.Checked; };
-      box.CheckedChanged += delegate { if (!updatingCustomChecks) UpdateCustomActions(); };
-      dialog.Controls.Add(box);
-      dialog.Controls.Add(optionTitle);
-      dialog.Controls.Add(detail);
-      customBoxes[optionIds[index]] = box;
+      for (int row = 0; row < columns[column].Count; row++) {
+        int index = columns[column][row];
+        int top = rowTops[row];
+        PoeCheck box = new PoeCheck();
+        box.Tag = optionIds[index];
+        box.Left = left; box.Top = top + 1; box.Width = 22; box.Height = 22;
+        box.BackColor = page;
+        box.OnFill = macBlue;
+        box.TickColor = Color.White;
+        box.Checked = Contains(saved, optionIds[index]);
+        Label optionTitle = new Label();
+        optionTitle.Text = optionLabels[index];
+        optionTitle.Font = optionTitleFont;
+        optionTitle.ForeColor = ink;
+        optionTitle.BackColor = page;
+        optionTitle.Left = left + textInset; optionTitle.Top = top; optionTitle.Width = textWidth; optionTitle.Height = titleLine;
+        optionTitle.AutoSize = false;
+        optionTitle.TextAlign = ContentAlignment.MiddleLeft;
+        Label detail = new Label();
+        detail.Text = optionDetails[index];
+        detail.Font = optionDetailFont;
+        detail.ForeColor = detailInk;
+        detail.BackColor = page;
+        detail.Left = left + textInset; detail.Top = top + titleLine + detailGap; detail.Width = textWidth; detail.Height = detailHeights[index];
+        detail.AutoSize = false;
+        PoeCheck boxRef = box;
+        optionTitle.Click += delegate { boxRef.Checked = !boxRef.Checked; };
+        detail.Click += delegate { boxRef.Checked = !boxRef.Checked; };
+        box.CheckedChanged += delegate { if (!updatingCustomChecks) UpdateCustomActions(); };
+        dialog.Controls.Add(box);
+        dialog.Controls.Add(optionTitle);
+        dialog.Controls.Add(detail);
+        customBoxes[optionIds[index]] = box;
+      }
     }
 
     int skillTop = rowTop + 6;
@@ -1169,7 +1186,7 @@ sealed class LauncherForm : PoeForm {
     int noteWidth = dialogWidth - margin * 2;
     int noteTop = skillTop + skillButtonHeight + 12;
     Label skillNote = new Label();
-    skillNote.Text = "精簡技能粒子時，會保留主要技能形狀、範圍提示，以及怪物共用的技能特效。";
+    skillNote.Text = "技能粒子不包含地面效果。地面效果請勾選「減少地面效果」。精簡時會保留主要形狀、範圍提示，以及怪物專用特效。";
     skillNote.Font = noteFont;
     skillNote.ForeColor = detailInk;
     skillNote.BackColor = page;

@@ -5,6 +5,11 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
 export const steamAppId = '2694490';
+export const steamAppIds = ['2694490', '3260140'];
+const steamDefaultFolders = {
+  '2694490': 'Path of Exile 2',
+  '3260140': '流亡黯道2',
+};
 
 const standaloneExes = ['PathOfExile.exe', 'PathOfExile_x64.exe', 'Client.exe'];
 const steamExes = ['PathOfExileSteam.exe', 'PathOfExile_x64Steam.exe', 'PathOfExile.exe'];
@@ -124,16 +129,17 @@ export function steamLibraries() {
   });
 }
 
-function manifestInstall(steamapps) {
-  const file = join(steamapps, `appmanifest_${steamAppId}.acf`);
+function manifestInstall(steamapps, appId) {
+  const file = join(steamapps, `appmanifest_${appId}.acf`);
   const text = readText(file);
   if (!text) return undefined;
   try {
     const state = parseVdf(text).appstate;
-    if (!state || state.appid !== steamAppId) return undefined;
-    const folder = state.installdir || 'Path of Exile 2';
+    if (!state || state.appid !== appId) return undefined;
+    const folder = state.installdir || steamDefaultFolders[appId] || 'Path of Exile 2';
     if (!folder || folder.includes('/') || folder.includes('\\') || folder === '.' || folder === '..') return undefined;
     return {
+      appId,
       directory: join(steamapps, 'common', folder),
       flags: state.stateflags || '',
       buildId: state.buildid || '',
@@ -143,6 +149,15 @@ function manifestInstall(steamapps) {
   } catch {
     return undefined;
   }
+}
+
+function manifestInstalls(steamapps) {
+  const found = [];
+  for (const appId of steamAppIds) {
+    const listed = manifestInstall(steamapps, appId);
+    if (listed) found.push(listed);
+  }
+  return found;
 }
 
 export function findInstalls() {
@@ -166,27 +181,36 @@ export function findInstalls() {
   ].filter(Boolean);
   for (const root of programFiles) {
     add(inspectFolder(join(root, 'Grinding Gear Games', 'Path of Exile 2')));
+    add(inspectFolder(join(root, 'Grinding Gear Games', 'Path of Exile 2 Taiwan')));
   }
   add(inspectFolder(join(homedir(), 'Documents', 'My Games', 'Path of Exile 2')));
 
   for (const library of steamLibraries()) {
     const steamapps = join(library, 'steamapps');
-    const listed = manifestInstall(steamapps);
-    if (listed && exists(listed.directory)) add({ edition: 'steam', path: listed.directory });
-    else add(inspectFolder(join(steamapps, 'common', 'Path of Exile 2')));
+    for (const appId of steamAppIds) {
+      const listed = manifestInstall(steamapps, appId);
+      if (listed && exists(listed.directory)) add({ edition: 'steam', path: listed.directory });
+      else add(inspectFolder(join(steamapps, 'common', steamDefaultFolders[appId])));
+    }
   }
   return found;
 }
 
 export function steamManifest(directory) {
+  let target;
+  try {
+    target = realpathSync(directory).toLowerCase();
+  } catch {
+    return undefined;
+  }
   const candidates = [dirname(dirname(directory)), ...steamLibraries().map(library => join(library, 'steamapps'))];
   for (const steamapps of candidates) {
-    const listed = manifestInstall(steamapps);
-    if (!listed) continue;
-    try {
-      if (realpathSync(listed.directory).toLowerCase() === realpathSync(directory).toLowerCase()) return listed;
-    } catch {
-      // Try the next library.
+    for (const listed of manifestInstalls(steamapps)) {
+      try {
+        if (realpathSync(listed.directory).toLowerCase() === target) return listed;
+      } catch {
+        // Try the next manifest or library.
+      }
     }
   }
   return undefined;
@@ -195,7 +219,8 @@ export function steamManifest(directory) {
 export function steamIdleProblem(directory) {
   const manifest = steamManifest(directory);
   if (!manifest) {
-    return '找不到這個資料夾對應的 Steam 安裝紀錄（appmanifest_2694490.acf）。請選擇 Steam 收藏庫 steamapps\\common 裡的 Path of Exile 2 資料夾。';
+    const names = steamAppIds.map(id => `appmanifest_${id}.acf`).join(' 或 ');
+    return `找不到這個資料夾對應的 Steam 安裝紀錄（${names}）。請選擇 Steam 收藏庫 steamapps\\common 裡的 Path of Exile 2 或 流亡黯道2 資料夾。`;
   }
   const flags = /^\d+$/.test(manifest.flags) ? Number(manifest.flags) : -1;
   const pending = manifest.targetBuildId && manifest.targetBuildId !== '0' && manifest.targetBuildId !== manifest.buildId;
@@ -313,14 +338,19 @@ export function assertGameClosed() {
   }
 }
 
-export function launchGame(directory, edition) {
+export function steamLaunchUrl(directory) {
+  const appId = steamManifest(directory)?.appId || steamAppId;
+  return `steam://rungameid/${appId}`;
+}
+
+export function launchGame(directory, edition, runner = spawn) {
   if (edition === 'steam') {
-    spawn('cmd', ['/c', 'start', '', `steam://rungameid/${steamAppId}`], { detached: true, stdio: 'ignore' }).unref();
+    runner('cmd', ['/c', 'start', '', steamLaunchUrl(directory)], { detached: true, stdio: 'ignore' }).unref();
     console.log('已透過 Steam 開啟 Path of Exile 2。');
     return;
   }
   const exe = gameExecutable(directory, edition);
-  spawn(exe, [], { cwd: directory, detached: true, stdio: 'ignore' }).unref();
+  runner(exe, [], { cwd: directory, detached: true, stdio: 'ignore' }).unref();
   console.log('已開啟 Path of Exile 2。若官方啟動器出現，請按下開始。');
 }
 

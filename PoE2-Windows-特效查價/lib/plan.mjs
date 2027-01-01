@@ -1,6 +1,8 @@
 // Plans visual-effect changes only. Language tables and other game data stay as they are.
 import { createHash } from 'node:crypto';
-import { effectCategories, effectCategory, reducePet } from './effects.mjs';
+import {
+  effectCategories, effectCategory, isFloorEffect, reducePet, simplifySharedFireFloor,
+} from './effects.mjs';
 import { additionalOptionsFor } from './additional-effects.mjs';
 import {
   collectCustomEffects, customEffectOptions, isPlayerSkill, transformCustomEffect,
@@ -35,6 +37,9 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
     if (optimizeEffects) {
       const candidates = effectPaths(index);
       const shared = monsterSharedEffects(index, candidates, { verifyPayload: checkPayload });
+      for (const item of [...shared]) {
+        if (simplifySharedFireFloor(item)) shared.delete(item);
+      }
       effects.sharedWithMonsters = [...shared].sort();
       const locations = locateAssets(index, candidates.filter(item => !shared.has(item)), false);
       const effectGroups = new Map();
@@ -109,8 +114,9 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
       const context = collectCustomEffects(paths, selected,
         (wanted, visit) => { if (wanted.length) visitPartialAssets(index, wanted, visit, false, { verifyPayload: checkPayload }); });
       const protectedCandidates = [...context.assets.keys()].filter(item => item.endsWith('.pet') &&
-        ((selected.has('skills') && isPlayerSkill(item)) ||
-         (selected.has('basic') && effectCategory(item)) ||
+        ((selected.has('skills') && isPlayerSkill(item) && !isFloorEffect(item)) ||
+         (selected.has('basic') && effectCategory(item) && !isFloorEffect(item)) ||
+         (selected.has('floors') && isFloorEffect(item)) ||
          (selected.has('environment') && context.weatherParticles.has(item))));
       if (selected.has('environment')) {
         for (const item of context.assets.keys()) {
@@ -128,6 +134,11 @@ export function planEffects(path, { prepareChanges = false, optimizeEffects = fa
       context.shared = protectedCandidates.length
         ? monsterSharedEffects(index, [...new Set(protectedCandidates)], { verifyPayload: checkPayload })
         : new Set();
+      if (selected.has('floors')) {
+        for (const item of [...context.shared]) {
+          if (simplifySharedFireFloor(item)) context.shared.delete(item);
+        }
+      }
 
       const modified = new Map();
       for (const [item, asset] of context.assets) {
