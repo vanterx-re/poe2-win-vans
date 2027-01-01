@@ -10,6 +10,7 @@ function statParts(line) {
   let text = replace(/\[(?:[^\|\]]*\|)?([^\]]*)\]/g, line, '$1');
   text = replace(/\s*[—–-]\s*(無法變動的值|Unscalable Value)$/g, text, '');
   text = replace(/\(-?[\d.]+\s*[-–—]\s*-?[\d.]+\)/g, text, '');
+  text = replace(/\s*[(（](?:\.{3}|…)[)）]/g, text, '');
   text = replace(/\s*[(（](?:部分|implicit|rune|enchant|crafted|fractured|desecrated|augmented|固定|固性|附魔|符文|增幅|工藝|已工藝|破裂|已破裂|褻瀆)[)）]/g, text, '');
   const numbers = [...text.matchAll(/[-+]?\d+(?:\.\d+)?/g)].map(match => Number(match[0]));
   text = text.replace(/[-+]?\d+(?:\.\d+)?/g, '#').replaceAll('+#', '#').replace(/\s+/g, '');
@@ -90,6 +91,12 @@ StatRules.resolve = (ids, itemClass) => {
   if (!category) return ids;
   const own = ids.find(id => byClass[StatRules.bare(id)] === itemClass);
   if (own) return [own];
+  const jewelKeystone = ids.find(id => StatRules.bare(id).startsWith('3831171903|'));
+  if (jewelKeystone) {
+    if (itemClass === 'Jewels') return [jewelKeystone];
+    const other = ids.filter(id => !StatRules.bare(id).startsWith('3831171903|'));
+    if (other.length) return other;
+  }
   for (const [scope, inside, outside] of pairs) {
     const a = ids.find(id => StatRules.bare(id) === inside);
     const b = ids.find(id => StatRules.bare(id) === outside);
@@ -430,7 +437,8 @@ export class ItemDictionary {
         index += length;
         if (!found) continue;
         const unscalable = /無法變動的值|Unscalable Value/.test(found.text);
-        if (keepFixed) {
+        const option = found.ids.length > 0 && found.ids.every(id => id.includes('|'));
+        if (keepFixed || option) {
           if (unscalable || (advanced && !varies(found.text))) found.value = null;
           add(found);
         } else if (found.value != null && !unscalable && (!advanced || varies(found.text))) add(found);

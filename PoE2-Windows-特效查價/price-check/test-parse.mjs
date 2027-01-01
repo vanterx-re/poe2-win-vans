@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ItemDictionary } from './core.mjs';
 import { PriceLookup } from './lookup.mjs';
-import { customSearch, editCondition, loosest, similarSearch } from './trade.mjs';
+import { customSearch, editCondition, loosest, similarSearch, uniqueConditions } from './trade.mjs';
 
 const dictionary = new ItemDictionary(join(dirname(fileURLToPath(import.meta.url)), 'names.json'));
 let failures = 0;
@@ -235,6 +235,149 @@ mockLookup.client.trade = async () => ({
 mockLookup.client.rates = { divine: 1, exalted: 0.01 };
 const wsView = await mockLookup.show(altZhWaystone);
 check('waystone lookup listTitle is 類似換界石最低價', wsView.listTitle === '類似換界石最低價' && wsView.rows.length === 3);
+
+// Unique jewel option stats: Pale Sovereign's Demand (advanced & plain clipboard)
+const paleAdvanced = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+蒼白君主的號令
+鑽石
+--------
+物品等級: 81
+--------
+{ 傳奇詞綴 }
+賦予低階凋零親和(...) — 無法變動的值
+{ 傳奇詞綴 }
+賦予中階制服親和(...) — 無法變動的值
+--------
+置入天賦樹中配置好的珠寶插槽中。在珠寶插槽上點擊右鍵可以移除。
+`);
+check('pale sovereign advanced option stats kept with null value',
+  paleAdvanced?.unique?.en === "Pale Sovereign's Demand" &&
+  paleAdvanced.itemClass === 'Jewels' &&
+  paleAdvanced.uniqueStats.length === 2 &&
+  paleAdvanced.uniqueStats[0].ids.join() === 'explicit.stat_1867001943|18' &&
+  paleAdvanced.uniqueStats[0].value === null &&
+  paleAdvanced.uniqueStats[1].ids.join() === 'explicit.stat_3850797892|13' &&
+  paleAdvanced.uniqueStats[1].value === null);
+
+const paleConds = uniqueConditions(paleAdvanced);
+const paleWasting = paleConds.find(c => c.id === 'explicit.stat_1867001943|18');
+const paleSubdual = paleConds.find(c => c.id === 'explicit.stat_3850797892|13');
+check('pale sovereign conditions strip (...) & null bound',
+  paleWasting?.label === '賦予低階凋零親和' && paleWasting.bound === null &&
+  paleSubdual?.label === '賦予中階制服親和' && paleSubdual.bound === null);
+
+const paleSelected = structuredClone(paleConds);
+paleSelected.find(c => c.id === 'explicit.stat_1867001943|18').selected = true;
+paleSelected.find(c => c.id === 'explicit.stat_3850797892|13').selected = true;
+const paleQuery = customSearch(paleAdvanced, paleSelected, 0, 0);
+const paleFilters = paleQuery?.query.stats[0]?.filters ?? [];
+check('pale sovereign customSearch sends bare id without value',
+  paleFilters.length === 2 &&
+  paleFilters[0].id === 'explicit.stat_1867001943|18' && !('value' in paleFilters[0]) &&
+  paleFilters[1].id === 'explicit.stat_3850797892|13' && !('value' in paleFilters[1]));
+
+const palePlain = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+蒼白君主的號令
+鑽石
+--------
+物品等級: 81
+--------
+賦予低階凋零親和(...)
+賦予中階制服親和(...)
+--------
+置入天賦樹中配置好的珠寶插槽中。在珠寶插槽上點擊右鍵可以移除。
+`);
+check('pale sovereign plain clipboard option stats kept with null value',
+  palePlain?.uniqueStats.length === 2 &&
+  palePlain.uniqueStats[0].ids.join() === 'explicit.stat_1867001943|18' &&
+  palePlain.uniqueStats[0].value === null &&
+  palePlain.uniqueStats[1].ids.join() === 'explicit.stat_3850797892|13' &&
+  palePlain.uniqueStats[1].value === null);
+
+// Floating option stat: Prism of Belief keeps numeric value & bound
+const prism = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+信仰棱鏡
+鑽石
+--------
+物品等級: 82
+--------
+{ 傳奇詞綴 }
+全部烈炎風暴技能 +2(1-3) 等級
+`);
+const prismConds = uniqueConditions(prism);
+const prismStat = prismConds.find(c => c.id === 'explicit.stat_448592698|29');
+const prismSelected = structuredClone(prismConds);
+prismSelected.find(c => c.id === 'explicit.stat_448592698|29').selected = true;
+const prismSearch = customSearch(prism, prismSelected, 0, 0);
+check('prism of belief keeps floating value & min filter',
+  prism?.uniqueStats.length === 1 &&
+  prism.uniqueStats[0].ids.join() === 'explicit.stat_448592698|29' &&
+  prism.uniqueStats[0].value === 2 &&
+  prismStat?.bound === 2 &&
+  prismSearch?.query.stats[0]?.filters[0]?.value?.min === 2);
+
+// Keystone disambiguation: Flesh Crucible (Jewels) vs The Flame of Hope (Bows)
+const fleshCrucible = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+血肉坩堝
+鑽石
+--------
+物品等級: 80
+--------
+{ 傳奇詞綴 }
+火之化身(...) — 無法變動的值
+`);
+check('flesh crucible resolves jewel keystone stat_3831171903|4',
+  fleshCrucible?.uniqueStats.length === 1 &&
+  fleshCrucible.uniqueStats[0].ids.join() === 'explicit.stat_3831171903|4' &&
+  fleshCrucible.uniqueStats[0].value === null &&
+  uniqueConditions(fleshCrucible).find(c => c.id === 'explicit.stat_3831171903|4')?.label === '火之化身');
+
+const flameOfHope = dictionary.parse(`物品種類: 弓
+稀有度: 傳奇
+希望之火
+部落弓
+--------
+物品等級: 80
+--------
+{ 傳奇詞綴 }
+火之化身
+`);
+const bowKeystone = dictionary.matchStat('火之化身', false, 'Bows', 'explicit.');
+check('flame of hope (non-jewel) keeps fixed stat_346029096 and skips fixed unique stat',
+  bowKeystone?.ids.join() === 'explicit.stat_346029096' &&
+  !flameOfHope?.uniqueStats.some(s => s.ids.some(id => id.includes('3831171903'))));
+
+// Mid-line (...) and （…） stripping: From Nothing
+const fromNothing = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+從無到有
+鑽石
+--------
+物品等級: 82
+--------
+{ 傳奇詞綴 }
+範圍凋零衰解(...)內的天賦可以在沒有連結你的天賦樹下被配置 — 無法變動的值
+`);
+const fromNothingFull = dictionary.parse(`物品種類: 珠寶
+稀有度: 傳奇
+從無到有
+鑽石
+--------
+物品等級: 82
+--------
+範圍凋零衰解（…）內的天賦可以在沒有連結你的天賦樹下被配置
+`);
+check('mid-line (...) & （…） stripped in matching and label',
+  fromNothing?.uniqueStats.length === 1 &&
+  fromNothing.uniqueStats[0].ids.join() === 'explicit.stat_2422708892|59451' &&
+  fromNothing.uniqueStats[0].value === null &&
+  uniqueConditions(fromNothing).find(c => c.id === 'explicit.stat_2422708892|59451')?.label === '範圍凋零衰解內的天賦可以在沒有連結你的天賦樹下被配置' &&
+  fromNothingFull?.uniqueStats[0]?.ids.join() === 'explicit.stat_2422708892|59451' &&
+  uniqueConditions(fromNothingFull).find(c => c.id === 'explicit.stat_2422708892|59451')?.label === '範圍凋零衰解內的天賦可以在沒有連結你的天賦樹下被配置');
 
 if (failures) {
   console.error(`${failures} failed`);

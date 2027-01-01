@@ -73,6 +73,7 @@ function labelOf(stat, sources) {
   const enchant = stat.ids[0]?.startsWith('enchant.');
   let text = stat.text.replace(/\[(?:[^\|\]]*\|)?([^\]]*)\]/g, '$1');
   text = text.replace(/\(-?[\d.]+\s*[-–—]\s*-?[\d.]+\)/g, '');
+  text = text.replace(/\s*[(（](?:\.{3}|…)[)）]/g, '');
   text = text.replace(/\s*[(（](implicit|enchant|crafted|fractured|desecrated|附魔)[)）]$|\s*[—–-]\s*(無法變動的值|Unscalable Value)$/g, '');
   if (stat.merged && stat.value != null) text += `（合計 ${Math.abs(Number(stat.value.toFixed(1)))}）`;
   if (enchant) return `${text}（附魔）`;
